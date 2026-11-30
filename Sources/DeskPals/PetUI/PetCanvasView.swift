@@ -230,7 +230,7 @@ final class PetCanvasView: NSView {
             return
         }
 
-        let eligibleStates: Set<PetAnimationState> = [.idle, .sitEdge, .peekSide, .browser, .writing]
+        let eligibleStates: Set<PetAnimationState> = [.idle, .sitEdge, .peekSide, .coding, .browser, .writing]
         guard eligibleStates.contains(resolvedState.resolvedState) else {
             activeLookCell = nil
             return

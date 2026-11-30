@@ -603,9 +603,9 @@ final class AppCoordinator: ObservableObject {
                 activeMeta[synced.id] = synced.meta
                 var mergedTask = synced.task
                 if let prev = existingById[synced.id] {
-                    if prev.status == .done {
+                    if prev.status == .done || mergedTask.status == .done {
                         mergedTask.status = .done
-                        mergedTask.completedAt = prev.completedAt
+                        mergedTask.completedAt = prev.completedAt ?? mergedTask.completedAt
                     }
                     mergedTask.deferCount = prev.deferCount
                 }
@@ -826,6 +826,26 @@ final class AppCoordinator: ObservableObject {
 
     private func evaluateRemindersAndOverload() {
         let now = Date()
+
+        // Auto-complete ended Feishu calendar meetings in real time
+        var didAutoCompleteMeeting = false
+        for task in tasks where task.status == .todo || task.status == .inProgress {
+            guard let meta = feishuMetaByTaskId[task.id],
+                  meta.kind == .calendarEvent,
+                  let endAt = meta.endAt,
+                  endAt <= now else {
+                continue
+            }
+            var completed = task
+            completed.status = .done
+            completed.completedAt = endAt
+            try? store.upsertTask(completed)
+            didAutoCompleteMeeting = true
+        }
+        if didAutoCompleteMeeting {
+            reloadTasksAndLogs()
+        }
+
         let isDND = settings.dndUntil.map { $0 > now } ?? false
         stateMachine.setDND(isDND)
 

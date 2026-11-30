@@ -256,6 +256,8 @@ public final class FeishuSyncService: @unchecked Sendable {
             } else {
                 estimatedMins = 30
             }
+            let effectiveEnd = endDate ?? startDate?.addingTimeInterval(TimeInterval(estimatedMins * 60))
+            let isEnded = effectiveEnd.map { $0 <= now } ?? false
 
             let rawTitle = (ev.summary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let title = rawTitle.isEmpty ? "飞书日程" : rawTitle
@@ -285,14 +287,15 @@ public final class FeishuSyncService: @unchecked Sendable {
                 title: title,
                 notes: noteParts.joined(separator: " · "),
                 bucket: bucket,
-                status: .todo,
+                status: isEnded ? .done : .todo,
                 priority: .high,
                 dueAt: startDate,
                 scheduledStart: startDate,
                 estimatedMinutes: estimatedMins,
                 isHardDeadline: true,
                 tags: ["飞书日程"],
-                createdAt: now
+                createdAt: now,
+                completedAt: isEnded ? effectiveEnd : nil
             )
             let meta = FeishuExternalMeta(
                 kind: .calendarEvent,
@@ -300,7 +303,7 @@ public final class FeishuSyncService: @unchecked Sendable {
                 appLink: ev.app_link,
                 meetingURL: ev.vchat?.meeting_url,
                 organizerName: ev.event_organizer?.display_name,
-                endAt: endDate
+                endAt: effectiveEnd
             )
             items.append(FeishuSyncedItem(id: deterministicId, task: task, meta: meta))
         }

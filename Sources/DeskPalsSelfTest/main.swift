@@ -39,7 +39,8 @@ struct DeskPalsSelfTest {
             ("testPetdexCalmAnimationRowSemanticsAndHold", testPetdexCalmAnimationRowSemanticsAndHold),
             ("testQuickCaptureDraftSessionPersistenceAndSnippet", testQuickCaptureDraftSessionPersistenceAndSnippet),
             ("testFeishuAgendaAndTasksJSONParsing", testFeishuAgendaAndTasksJSONParsing),
-            ("testReminderEngineLivingPetCopyAndGentleToggle", testReminderEngineLivingPetCopyAndGentleToggle)
+            ("testReminderEngineLivingPetCopyAndGentleToggle", testReminderEngineLivingPetCopyAndGentleToggle),
+            ("testFeishuEndedMeetingAutoCompletes", testFeishuEndedMeetingAutoCompletes)
         ]
 
         var passed = 0
@@ -554,5 +555,38 @@ struct DeskPalsSelfTest {
         )
         try assertTrue(!copy.contains("提醒（"), "no robotic reminder prefix")
         try assertTrue(copy.contains("更新周报"), "includes task title naturally")
+    }
+
+    static func testFeishuEndedMeetingAutoCompletes() throws {
+        let cal = Calendar(identifier: .gregorian)
+        let now = OpenCodeGoClient.parseFlexibleDate("2026-11-30T15:00:00+08:00")!
+        let agendaJSON = """
+        {
+          "ok": true,
+          "identity": "user",
+          "data": [
+            {
+              "event_id": "evt_ended",
+              "summary": "上午已结束会议",
+              "self_rsvp_status": "accept",
+              "start_time": {"datetime": "2026-11-30T10:00:00+08:00"},
+              "end_time": {"datetime": "2026-11-30T12:00:00+08:00"}
+            },
+            {
+              "event_id": "evt_future",
+              "summary": "下午未开始会议",
+              "self_rsvp_status": "accept",
+              "start_time": {"datetime": "2026-11-30T16:00:00+08:00"},
+              "end_time": {"datetime": "2026-11-30T17:00:00+08:00"}
+            }
+          ]
+        }
+        """
+        let items = try FeishuSyncService.parseAgendaJSON(Data(agendaJSON.utf8), now: now, calendar: cal)
+        try assertEqual(items.count, 2, "parsed both meetings")
+        try assertEqual(items[0].task.status, .done, "ended meeting defaults to done")
+        try assertTrue(items[0].task.completedAt != nil, "ended meeting has completedAt")
+        try assertEqual(items[1].task.status, .todo, "upcoming meeting stays todo")
+        try assertTrue(items[1].task.completedAt == nil, "upcoming meeting has nil completedAt")
     }
 }
