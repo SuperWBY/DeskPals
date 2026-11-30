@@ -429,7 +429,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var gaze16DirectionEnabled: Bool
 
     public init(
-        selectedPetId: String = "lulu-capybara",
+        selectedPetId: String = "lulu-capybara-2",
         petScale: Double = 1.0,
         isPinned: Bool = false,
         pinnedScreenId: String? = nil,

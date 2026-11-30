@@ -189,6 +189,11 @@ struct PetLibraryView: View {
                 .background(RoundedRectangle(cornerRadius: 10).fill(palette.cardBackground))
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.border, lineWidth: 1))
 
+                Button("刷新本地") {
+                    coordinator.reloadPetLibrary()
+                }
+                .buttonStyle(.bordered)
+
                 Button("导入宠物文件夹") {
                     importPetPack()
                 }
@@ -212,24 +217,31 @@ struct PetLibraryView: View {
                                 .padding(4)
                                 .background(RoundedRectangle(cornerRadius: 10).fill(Color(red: 0.84, green: 0.82, blue: 0.78).opacity(0.55)))
 
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 5) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
                                     Text(pack.manifest.name)
                                         .font(.system(size: 14, weight: .semibold))
                                         .foregroundColor(palette.primaryText)
+                                        .lineLimit(1)
+                                    if isSelected {
+                                        badgeTag("使用中", color: palette.accent)
+                                    }
+                                }
+
+                                HStack(spacing: 5) {
                                     badgeTag(pack.sourceLabel, color: pack.format.isPetdexAtlas ? palette.success : palette.secondaryText)
                                     if pack.format.supports16DirLook {
                                         badgeTag("V2 · 16向追视", color: palette.accent)
                                     } else if pack.format.isPetdexAtlas {
                                         badgeTag("V1 · 9态逐帧", color: .blue)
                                     }
-                                    if isSelected {
-                                        badgeTag("使用中", color: palette.accent)
-                                    }
                                 }
+
                                 Text(pack.id)
                                     .font(.system(size: 11.5, design: .monospaced))
                                     .foregroundColor(palette.secondaryText)
+                                    .lineLimit(1)
+
                                 Text(pack.manifest.description)
                                     .font(.system(size: 11))
                                     .foregroundColor(palette.secondaryText)
@@ -300,6 +312,7 @@ struct PetLibraryView: View {
                         let isInstalled = installedIds.contains(entry.slug)
                         let isInstalling = coordinator.installingPetSlug == entry.slug
                         HStack(spacing: 10) {
+                            onlineThumbView(slug: entry.slug)
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack(spacing: 6) {
                                     Text(entry.displayName)
@@ -348,12 +361,35 @@ struct PetLibraryView: View {
         }
     }
 
+    @ViewBuilder
+    private func onlineThumbView(slug: String) -> some View {
+        let thumbURL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".hermes/pets/.thumbs/\(slug).png")
+        Group {
+            if let img = NSImage(contentsOf: thumbURL) {
+                Image(nsImage: img)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+            } else {
+                Image(systemName: "pawprint.fill")
+                    .font(.system(size: 16))
+                    .foregroundColor(palette.secondaryText.opacity(0.6))
+            }
+        }
+        .frame(width: 42, height: 42)
+        .padding(3)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color(red: 0.84, green: 0.82, blue: 0.78).opacity(0.45)))
+    }
+
     private func badgeTag(_ text: String, color: Color) -> some View {
         Text(text)
             .font(.system(size: 10, weight: .semibold))
             .foregroundColor(color)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1.5)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
             .background(Capsule().fill(color.opacity(0.13)))
     }
 

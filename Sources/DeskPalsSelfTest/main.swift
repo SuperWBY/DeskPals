@@ -106,7 +106,11 @@ struct DeskPalsSelfTest {
         defer { try? FileManager.default.removeItem(at: tempUserDir) }
 
         let loader = PetPackLoader(userPetPacksDirectory: tempUserDir)
-        let packs = loader.loadAllPacks(additionalSearchDirectories: [petPacksDir])
+        let packs = loader.loadAllPacks(
+            additionalSearchDirectories: [petPacksDir],
+            scanSystemAgentDirectories: false,
+            includeBuiltInFallbackOnlyWhenEmpty: false
+        )
 
         let ids = Set(packs.map(\.id))
         try assertTrue(ids.contains("lulu-capybara"), "has lulu")
@@ -233,7 +237,11 @@ struct DeskPalsSelfTest {
         defer { try? FileManager.default.removeItem(at: tempUserDir) }
 
         let loader = PetPackLoader(userPetPacksDirectory: tempUserDir)
-        let packs = loader.loadAllPacks(additionalSearchDirectories: [], scanSystemAgentDirectories: true)
+        let packs = loader.loadAllPacks(
+            additionalSearchDirectories: [],
+            scanSystemAgentDirectories: true,
+            includeBuiltInFallbackOnlyWhenEmpty: true
+        )
         guard let nukey = packs.first(where: { $0.id == "nukey" }) else {
             throw TestFailure(description: "Expected ~/.hermes/pets/nukey to be discovered")
         }
@@ -241,6 +249,13 @@ struct DeskPalsSelfTest {
         try assertTrue(nukey.format.supports16DirLook, "nukey supports 16-dir look")
         try assertEqual(nukey.manifest.frameSize.width, 192, "nukey cell width")
         try assertEqual(nukey.manifest.frameSize.height, 208, "nukey cell height")
+
+        // When Hermes pets are present, legacy static fallback packs are hidden
+        try assertTrue(!packs.contains(where: { $0.id == "lulu-capybara" }), "static fallback hidden")
+        try assertTrue(packs.contains(where: { $0.id == "lulu-capybara-2" }), "hermes lulu loaded")
+        try assertTrue(packs.contains(where: { $0.id == "roubao" }), "hermes roubao loaded")
+        try assertTrue(packs.contains(where: { $0.id == "pet-package-zhizhi3-0" }), "hermes zhizhi loaded")
+        try assertTrue(packs.contains(where: { $0.id == "cache-capy" }), "hermes cache-capy loaded")
     }
 
     static func testPetdexCatalogDecodingAndSettingsBackCompat() throws {

@@ -105,9 +105,10 @@ public enum PetdexAtlasLayout {
 /// Discovers, validates, imports, and resolves both `.petpack` and Hermes/Codex/Petdex (`pet.json`) packages.
 public final class PetPackLoader: @unchecked Sendable {
     public let userPetPacksDirectory: URL
+    public let sharedHermesPetsDirectory: URL
     private let decoder = JSONDecoder()
 
-    public init(userPetPacksDirectory: URL? = nil) {
+    public init(userPetPacksDirectory: URL? = nil, sharedHermesPetsDirectory: URL? = nil) {
         if let userPetPacksDirectory {
             self.userPetPacksDirectory = userPetPacksDirectory
         } else {
@@ -116,55 +117,67 @@ public final class PetPackLoader: @unchecked Sendable {
                 .appendingPathComponent("DeskPals", isDirectory: true)
                 .appendingPathComponent("PetPacks", isDirectory: true)
         }
+        if let sharedHermesPetsDirectory {
+            self.sharedHermesPetsDirectory = sharedHermesPetsDirectory
+        } else {
+            self.sharedHermesPetsDirectory = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent(".hermes/pets", isDirectory: true)
+        }
         try? FileManager.default.createDirectory(at: self.userPetPacksDirectory, withIntermediateDirectories: true)
     }
 
     public func loadAllPacks(
         additionalSearchDirectories: [URL] = [],
-        scanSystemAgentDirectories: Bool = true
+        scanSystemAgentDirectories: Bool = true,
+        includeBuiltInFallbackOnlyWhenEmpty: Bool = true
     ) -> [LoadedPetPack] {
-        var searchDirs: [(URL, Bool, String)] = []
+        var agentSearchDirs: [(URL, Bool, String)] = []
 
-        // 1. Installed Petdex / DeskPals user packs (highest priority so installed V2 packs win)
-        searchDirs.append((userPetPacksDirectory, false, "已安装"))
-
-        // 2. Local Hermes / Codex / Petdex agent directories
+        // 1. Local Hermes / Codex / Petdex agent directories & user packs (true animated spritesheets)
         if scanSystemAgentDirectories {
             let home = FileManager.default.homeDirectoryForCurrentUser
-            searchDirs.append((home.appendingPathComponent(".hermes/pets", isDirectory: true), false, "Hermes"))
-            searchDirs.append((home.appendingPathComponent(".codex/pets", isDirectory: true), false, "Codex"))
-            searchDirs.append((home.appendingPathComponent(".petdex/pets", isDirectory: true), false, "Petdex"))
+            agentSearchDirs.append((sharedHermesPetsDirectory, false, "Hermes"))
+            agentSearchDirs.append((home.appendingPathComponent(".codex/pets", isDirectory: true), false, "Codex"))
+            agentSearchDirs.append((home.appendingPathComponent(".petdex/pets", isDirectory: true), false, "Petdex"))
         }
+        agentSearchDirs.append((userPetPacksDirectory, false, "已安装"))
 
-        // 3. Explicit / Built-in directories
+        var builtInSearchDirs: [(URL, Bool, String)] = []
         for dir in additionalSearchDirectories {
-            searchDirs.append((dir, true, "内置"))
+            builtInSearchDirs.append((dir, true, "内置"))
         }
         if let resURL = Bundle.main.resourceURL {
-            searchDirs.append((resURL.appendingPathComponent("PetPacks", isDirectory: true), true, "内置"))
+            builtInSearchDirs.append((resURL.appendingPathComponent("PetPacks", isDirectory: true), true, "内置"))
         }
         let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-        searchDirs.append((cwd.appendingPathComponent("Resources/PetPacks", isDirectory: true), true, "内置"))
+        builtInSearchDirs.append((cwd.appendingPathComponent("Resources/PetPacks", isDirectory: true), true, "内置"))
 
         var seenIds = Set<String>()
         var packs: [LoadedPetPack] = []
 
-        for (dir, isBuiltIn, sourceLabel) in searchDirs {
-            guard let children = try? FileManager.default.contentsOfDirectory(
-                at: dir,
-                includingPropertiesForKeys: [.isDirectoryKey],
-                options: [.skipsHiddenFiles]
-            ) else { continue }
+        func scan(_ dirs: [(URL, Bool, String)]) {
+            for (dir, isBuiltIn, sourceLabel) in dirs {
+                guard let children = try? FileManager.default.contentsOfDirectory(
+                    at: dir,
+                    includingPropertiesForKeys: [.isDirectoryKey],
+                    options: [.skipsHiddenFiles]
+                ) else { continue }
 
-            for item in children {
-                let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-                guard isDir else { continue }
-                if let loaded = try? loadPack(at: item, isBuiltIn: isBuiltIn, sourceLabel: sourceLabel),
-                   !seenIds.contains(loaded.id) {
-                    seenIds.insert(loaded.id)
-                    packs.append(loaded)
+                for item in children {
+                    let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                    guard isDir else { continue }
+                    if let loaded = try? loadPack(at: item, isBuiltIn: isBuiltIn, sourceLabel: sourceLabel),
+                       !seenIds.contains(loaded.id) {
+                        seenIds.insert(loaded.id)
+                        packs.append(loaded)
+                    }
                 }
             }
+        }
+
+        scan(agentSearchDirs)
+        if !includeBuiltInFallbackOnlyWhenEmpty || packs.isEmpty {
+            scan(builtInSearchDirs)
         }
 
         // Sort: V2/Petdex true animated packs & preferred characters near the top

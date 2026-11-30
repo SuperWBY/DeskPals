@@ -76,6 +76,17 @@ final class AppCoordinator: ObservableObject {
 
     private func loadAllStateFromDisk() {
         petPacks = packLoader.loadAllPacks()
+        // Auto-migrate legacy built-in static IDs to genuine Hermes/Petdex animated versions if installed
+        let migrationMap: [String: String] = [
+            "lulu-capybara": "lulu-capybara-2",
+            "zhizhi": "pet-package-zhizhi3-0"
+        ]
+        if let migratedId = migrationMap[settings.selectedPetId],
+           petPacks.contains(where: { $0.id == migratedId }) {
+            updateSettings { $0.selectedPetId = migratedId }
+        } else if !petPacks.contains(where: { $0.id == settings.selectedPetId }), let first = petPacks.first {
+            updateSettings { $0.selectedPetId = first.id }
+        }
         tasks = (try? store.fetchAllTasks()) ?? []
         recurrenceRules = (try? store.fetchRecurrenceRules()) ?? []
         completionLogs = (try? store.fetchCompletionLogs()) ?? []
@@ -729,15 +740,21 @@ final class AppCoordinator: ObservableObject {
         petdexClient.search(query: query, in: petdexCatalog, limit: 60)
     }
 
+    func reloadPetLibrary() {
+        petPacks = packLoader.loadAllPacks()
+        refreshPetVisualsAndPosition(animated: false)
+    }
+
     func installPetdexPet(_ entry: PetdexCatalogEntry) async {
         installingPetSlug = entry.slug
         petdexError = nil
         do {
-            _ = try await petdexClient.install(entry: entry, into: packLoader.userPetPacksDirectory)
+            try? FileManager.default.createDirectory(at: packLoader.sharedHermesPetsDirectory, withIntermediateDirectories: true)
+            _ = try await petdexClient.install(entry: entry, into: packLoader.sharedHermesPetsDirectory)
             petPacks = packLoader.loadAllPacks()
             selectPet(id: entry.slug)
             installingPetSlug = nil
-            showQuickPetBubble("换上新伙伴「\(entry.displayName)」啦！滑滑鼠标试试 16 向追视和跑跳动作～")
+            showQuickPetBubble("已安装到 Hermes 共享库并换上「\(entry.displayName)」啦！")
         } catch {
             installingPetSlug = nil
             petdexError = "安装 \(entry.displayName) 失败：\(error.localizedDescription)"
