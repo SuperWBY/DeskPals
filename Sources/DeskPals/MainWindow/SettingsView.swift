@@ -1,0 +1,280 @@
+import AppKit
+import DeskPalsCore
+import SwiftUI
+
+struct SettingsView: View {
+    @ObservedObject var coordinator: AppCoordinator
+    @State private var apiKeyInput: String = KeychainHelper.loadAPIKey() ?? ""
+    @State private var connectionStatus: String = ""
+    @State private var isTesting: Bool = false
+    @State private var launchAtLogin: Bool = LaunchAtLoginHelper.isEnabled
+    @State private var hasAccessibility: Bool = WindowTracker.hasAccessibilityPermission()
+    @State private var exportNotice: String = ""
+
+    private var palette: ThemePalette {
+        ThemePalette.resolve(coordinator.settings.themeMode)
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                // 1. OpenCode Go Settings
+                settingsCard(title: "OpenCode Go AI 配置（API Key 仅存 macOS Keychain）") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("API Key")
+                                .frame(width: 96, alignment: .leading)
+                            SecureField("输入 OPENCODE_API_KEY", text: $apiKeyInput)
+                                .textFieldStyle(.roundedBorder)
+                            Button("保存") {
+                                _ = KeychainHelper.saveAPIKey(apiKeyInput)
+                                connectionStatus = apiKeyInput.isEmpty ? "已清除 API Key" : "已安全写入 Keychain"
+                            }
+                        }
+
+                        HStack {
+                            Text("接口风格")
+                                .frame(width: 96, alignment: .leading)
+                            Picker("", selection: Binding(
+                                get: { coordinator.settings.openCodeAPIStyle },
+                                set: { v in coordinator.updateSettings { $0.openCodeAPIStyle = v } }
+                            )) {
+                                ForEach(OpenCodeAPIStyle.allCases, id: \.self) { style in
+                                    Text(style.displayName).tag(style)
+                                }
+                            }
+                            .labelsHidden()
+                        }
+
+                        HStack {
+                            Text("Base URL")
+                                .frame(width: 96, alignment: .leading)
+                            TextField("https://opencode.ai/zen/v1", text: Binding(
+                                get: { coordinator.settings.openCodeBaseURL },
+                                set: { v in coordinator.updateSettings { $0.openCodeBaseURL = v } }
+                            ))
+                            .textFieldStyle(.roundedBorder)
+                        }
+
+                        HStack {
+                            Text("快记模型")
+                                .frame(width: 96, alignment: .leading)
+                            TextField("glm-5", text: Binding(
+                                get: { coordinator.settings.openCodeFastModel },
+                                set: { v in coordinator.updateSettings { $0.openCodeFastModel = v } }
+                            ))
+                            .textFieldStyle(.roundedBorder)
+
+                            Text("复盘模型")
+                                .frame(width: 68, alignment: .trailing)
+                            TextField("kimi-k2.5", text: Binding(
+                                get: { coordinator.settings.openCodeReviewModel },
+                                set: { v in coordinator.updateSettings { $0.openCodeReviewModel = v } }
+                            ))
+                            .textFieldStyle(.roundedBorder)
+                        }
+
+                        HStack {
+                            Button {
+                                isTesting = true
+                                _ = KeychainHelper.saveAPIKey(apiKeyInput)
+                                Task {
+                                    let msg = await coordinator.testOpenCodeConnection(apiKey: apiKeyInput)
+                                    await MainActor.run {
+                                        self.connectionStatus = msg
+                                        self.isTesting = false
+                                    }
+                                }
+                            } label: {
+                                if isTesting { ProgressView().controlSize(.small) } else { Text("测试连通性") }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(palette.accent)
+
+                            if !connectionStatus.isEmpty {
+                                Text(connectionStatus)
+                                    .font(.system(size: 12))
+                                    .foregroundColor(palette.secondaryText)
+                            }
+                        }
+                    }
+                }
+
+                // 2. Appearance & Interaction
+                settingsCard(title: "外观主题与交互偏好") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("界面主题")
+                                .frame(width: 96, alignment: .leading)
+                            Picker("", selection: Binding(
+                                get: { coordinator.settings.themeMode },
+                                set: { v in coordinator.updateSettings { $0.themeMode = v } }
+                            )) {
+                                ForEach(ThemeMode.allCases, id: \.self) { m in
+                                    Text(m.displayName).tag(m)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                        }
+
+                        HStack {
+                            Text("双击宠物")
+                                .frame(width: 96, alignment: .leading)
+                            Picker("", selection: Binding(
+                                get: { coordinator.settings.doubleClickAction },
+                                set: { v in coordinator.updateSettings { $0.doubleClickAction = v } }
+                            )) {
+                                ForEach(DoubleClickAction.allCases, id: \.self) { act in
+                                    Text(act.displayName).tag(act)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                        }
+
+                        Toggle("鼠标悬停 0.8 秒显示极简任务摘要", isOn: Binding(
+                            get: { coordinator.settings.hoverSummaryEnabled },
+                            set: { v in coordinator.updateSettings { $0.hoverSummaryEnabled = v } }
+                        ))
+
+                        Toggle("钉住宠物位置（关闭则自动跟随当前活跃窗口顶栏/边缘）", isOn: Binding(
+                            get: { coordinator.settings.isPinned },
+                            set: { _ in coordinator.togglePinnedMode() }
+                        ))
+
+                        HStack {
+                            Text("全局快记热键")
+                                .frame(width: 96, alignment: .leading)
+                            Text(GlobalHotkeyManager.describe(
+                                keyCode: coordinator.settings.hotkeyKeyCode,
+                                modifiers: coordinator.settings.hotkeyModifiers
+                            ))
+                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(RoundedRectangle(cornerRadius: 6).fill(palette.selectedFill))
+                        }
+                    }
+                }
+
+                // 3. Reminder Cadence
+                settingsCard(title: "分时段提醒与择机轻推") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 16) {
+                            timeField("晨间简报", hour: Binding(
+                                get: { coordinator.settings.morningBriefHour },
+                                set: { v in coordinator.updateSettings { $0.morningBriefHour = v } }
+                            ), minute: Binding(
+                                get: { coordinator.settings.morningBriefMinute },
+                                set: { v in coordinator.updateSettings { $0.morningBriefMinute = v } }
+                            ))
+                            timeField("午后轻推", hour: Binding(
+                                get: { coordinator.settings.afternoonNudgeHour },
+                                set: { v in coordinator.updateSettings { $0.afternoonNudgeHour = v } }
+                            ), minute: Binding(
+                                get: { coordinator.settings.afternoonNudgeMinute },
+                                set: { v in coordinator.updateSettings { $0.afternoonNudgeMinute = v } }
+                            ))
+                            timeField("晚间结算", hour: Binding(
+                                get: { coordinator.settings.eveningReviewHour },
+                                set: { v in coordinator.updateSettings { $0.eveningReviewHour = v } }
+                            ), minute: Binding(
+                                get: { coordinator.settings.eveningReviewMinute },
+                                set: { v in coordinator.updateSettings { $0.eveningReviewMinute = v } }
+                            ))
+                        }
+                        Text("说明：普通提醒会自动避开连续打字、全屏视频与会议状态，等待自然停顿后弹出（无需任何录屏权限）。")
+                            .font(.system(size: 11.5))
+                            .foregroundColor(palette.secondaryText)
+                    }
+                }
+
+                // 4. Permissions, Backup & Launch
+                settingsCard(title: "系统权限、本地备份与启动") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("辅助功能权限")
+                                .frame(width: 96, alignment: .leading)
+                            Text(hasAccessibility ? "已授权（支持活跃窗口顶栏精准贴附）" : "未授权（当前已优雅降级为屏幕边缘/桌面模式）")
+                                .font(.system(size: 12))
+                                .foregroundColor(hasAccessibility ? palette.success : palette.accent)
+                            Spacer()
+                            Button("刷新状态") {
+                                hasAccessibility = WindowTracker.hasAccessibilityPermission()
+                            }
+                            .controlSize(.small)
+                            if !hasAccessibility {
+                                Button("去系统设置开启") {
+                                    _ = WindowTracker.hasAccessibilityPermission(prompt: true)
+                                    WindowTracker.openAccessibilitySettings()
+                                }
+                                .controlSize(.small)
+                            }
+                        }
+
+                        Toggle("开机自动启动 DeskPals", isOn: Binding(
+                            get: { launchAtLogin },
+                            set: { v in
+                                launchAtLogin = v
+                                _ = LaunchAtLoginHelper.setEnabled(v)
+                            }
+                        ))
+
+                        HStack(spacing: 10) {
+                            Button("导出本地 JSON 备份") { exportBackup(asMarkdown: false) }
+                            Button("导出 Markdown 日报/周报") { exportBackup(asMarkdown: true) }
+                            if !exportNotice.isEmpty {
+                                Text(exportNotice)
+                                    .font(.system(size: 11.5))
+                                    .foregroundColor(palette.success)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(20)
+        }
+    }
+
+    private func settingsCard<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title)
+                .font(.system(size: 13.5, weight: .bold))
+                .foregroundColor(palette.primaryText)
+            content()
+                .font(.system(size: 12.5))
+                .foregroundColor(palette.primaryText)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12).fill(palette.cardBackground))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(palette.border, lineWidth: 0.8))
+    }
+
+    private func timeField(_ label: String, hour: Binding<Int>, minute: Binding<Int>) -> some View {
+        HStack(spacing: 4) {
+            Text(label)
+                .font(.system(size: 12))
+            Stepper("", value: hour, in: 0...23).labelsHidden()
+            Text(String(format: "%02d:%02d", hour.wrappedValue, minute.wrappedValue))
+                .font(.system(size: 12, design: .monospaced))
+            Stepper("", value: minute, in: 0...55, step: 5).labelsHidden()
+        }
+    }
+
+    private func exportBackup(asMarkdown: Bool) {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = asMarkdown ? "DeskPals-周报.md" : "DeskPals-backup.json"
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                if asMarkdown {
+                    try ExportService.exportMarkdownReport(from: coordinator.store, to: url)
+                } else {
+                    try ExportService.exportJSON(from: coordinator.store, to: url)
+                }
+                exportNotice = "已导出：\(url.lastPathComponent)"
+            } catch {
+                exportNotice = "导出失败：\(error.localizedDescription)"
+            }
+        }
+    }
+}

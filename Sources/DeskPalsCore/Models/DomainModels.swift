@@ -1,0 +1,638 @@
+import Foundation
+
+// MARK: - Task & Recurrence Models
+
+public enum TaskBucket: String, Codable, CaseIterable, Sendable {
+    case inbox
+    case today
+    case scheduled
+}
+
+public enum TaskStatus: String, Codable, CaseIterable, Sendable {
+    case todo
+    case inProgress
+    case done
+    case archived
+}
+
+public enum TaskPriority: String, Codable, CaseIterable, Comparable, Sendable {
+    case low
+    case medium
+    case high
+
+    private var rank: Int {
+        switch self {
+        case .low: return 0
+        case .medium: return 1
+        case .high: return 2
+        }
+    }
+
+    public static func < (lhs: TaskPriority, rhs: TaskPriority) -> Bool {
+        lhs.rank < rhs.rank
+    }
+
+    public var displayName: String {
+        switch self {
+        case .low: return "低"
+        case .medium: return "中"
+        case .high: return "高"
+        }
+    }
+}
+
+public enum RecurrenceFrequency: String, Codable, CaseIterable, Sendable {
+    case daily
+    case weekly
+}
+
+public struct RecurrenceRule: Codable, Identifiable, Equatable, Sendable {
+    public var id: UUID
+    public var taskTemplateId: UUID
+    public var frequency: RecurrenceFrequency
+    /// 1 = Sunday ... 7 = Saturday (Calendar.current weekday convention)
+    public var weekdays: [Int]
+    public var targetCountPerWeek: Int
+    public var preferredTimeOfDay: String?
+    public var isActive: Bool
+
+    public init(
+        id: UUID = UUID(),
+        taskTemplateId: UUID = UUID(),
+        frequency: RecurrenceFrequency,
+        weekdays: [Int] = [],
+        targetCountPerWeek: Int = 1,
+        preferredTimeOfDay: String? = nil,
+        isActive: Bool = true
+    ) {
+        self.id = id
+        self.taskTemplateId = taskTemplateId
+        self.frequency = frequency
+        self.weekdays = weekdays
+        self.targetCountPerWeek = max(1, targetCountPerWeek)
+        self.preferredTimeOfDay = preferredTimeOfDay
+        self.isActive = isActive
+    }
+}
+
+public struct TaskItem: Codable, Identifiable, Equatable, Sendable {
+    public var id: UUID
+    public var title: String
+    public var notes: String
+    public var bucket: TaskBucket
+    public var status: TaskStatus
+    public var priority: TaskPriority
+    public var dueAt: Date?
+    public var scheduledStart: Date?
+    public var estimatedMinutes: Int
+    public var isHardDeadline: Bool
+    public var deferCount: Int
+    public var parentTaskId: UUID?
+    public var recurrenceRuleId: UUID?
+    public var tags: [String]
+    public var createdAt: Date
+    public var completedAt: Date?
+
+    public init(
+        id: UUID = UUID(),
+        title: String,
+        notes: String = "",
+        bucket: TaskBucket = .inbox,
+        status: TaskStatus = .todo,
+        priority: TaskPriority = .medium,
+        dueAt: Date? = nil,
+        scheduledStart: Date? = nil,
+        estimatedMinutes: Int = 25,
+        isHardDeadline: Bool = false,
+        deferCount: Int = 0,
+        parentTaskId: UUID? = nil,
+        recurrenceRuleId: UUID? = nil,
+        tags: [String] = [],
+        createdAt: Date = Date(),
+        completedAt: Date? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.notes = notes
+        self.bucket = bucket
+        self.status = status
+        self.priority = priority
+        self.dueAt = dueAt
+        self.scheduledStart = scheduledStart
+        self.estimatedMinutes = estimatedMinutes
+        self.isHardDeadline = isHardDeadline
+        self.deferCount = deferCount
+        self.parentTaskId = parentTaskId
+        self.recurrenceRuleId = recurrenceRuleId
+        self.tags = tags
+        self.createdAt = createdAt
+        self.completedAt = completedAt
+    }
+
+    public var effectiveTargetDate: Date? {
+        scheduledStart ?? dueAt
+    }
+}
+
+public struct TaskCompletionLog: Codable, Identifiable, Equatable, Sendable {
+    public var id: UUID
+    public var taskId: UUID
+    public var taskTitle: String
+    public var recurrenceRuleId: UUID?
+    public var completedAt: Date
+    public var actualDurationMin: Int
+    public var source: String
+
+    public init(
+        id: UUID = UUID(),
+        taskId: UUID,
+        taskTitle: String,
+        recurrenceRuleId: UUID? = nil,
+        completedAt: Date = Date(),
+        actualDurationMin: Int = 25,
+        source: String = "card"
+    ) {
+        self.id = id
+        self.taskId = taskId
+        self.taskTitle = taskTitle
+        self.recurrenceRuleId = recurrenceRuleId
+        self.completedAt = completedAt
+        self.actualDurationMin = actualDurationMin
+        self.source = source
+    }
+}
+
+// MARK: - Reminders, Memory & Co-Pilot
+
+public enum ReminderType: String, Codable, Sendable {
+    case morning
+    case preReminder
+    case due
+    case nudge
+    case evening
+    case weekly
+}
+
+public struct ReminderEvent: Codable, Identifiable, Equatable, Sendable {
+    public var id: UUID
+    public var taskId: UUID?
+    public var type: ReminderType
+    public var message: String
+    public var isHardDeadline: Bool
+    public var scheduledAt: Date
+    public var deliveredAt: Date?
+    public var userResponse: String?
+
+    public init(
+        id: UUID = UUID(),
+        taskId: UUID? = nil,
+        type: ReminderType,
+        message: String,
+        isHardDeadline: Bool = false,
+        scheduledAt: Date = Date(),
+        deliveredAt: Date? = nil,
+        userResponse: String? = nil
+    ) {
+        self.id = id
+        self.taskId = taskId
+        self.type = type
+        self.message = message
+        self.isHardDeadline = isHardDeadline
+        self.scheduledAt = scheduledAt
+        self.deliveredAt = deliveredAt
+        self.userResponse = userResponse
+    }
+}
+
+public enum MemoryCategory: String, Codable, CaseIterable, Sendable {
+    case peakHours
+    case procrastination
+    case preference
+
+    public var displayName: String {
+        switch self {
+        case .peakHours: return "高效时段"
+        case .procrastination: return "卡壳倾向"
+        case .preference: return "节奏偏好"
+        }
+    }
+}
+
+public struct HabitMemoryItem: Codable, Identifiable, Equatable, Sendable {
+    public var id: UUID
+    public var category: MemoryCategory
+    public var content: String
+    public var confidence: Double
+    public var isEnabled: Bool
+    public var updatedAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        category: MemoryCategory,
+        content: String,
+        confidence: Double = 0.8,
+        isEnabled: Bool = true,
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.category = category
+        self.content = content
+        self.confidence = confidence
+        self.isEnabled = isEnabled
+        self.updatedAt = updatedAt
+    }
+}
+
+public enum ProposalType: String, Codable, Sendable {
+    case splitStalledTask = "split_stalled_task"
+    case rescheduleOverload = "reschedule_overload"
+    case eveningRollover = "evening_rollover"
+}
+
+public enum ProposalStatus: String, Codable, Sendable {
+    case pending
+    case accepted
+    case dismissed
+}
+
+public struct CoPilotProposal: Codable, Identifiable, Equatable, Sendable {
+    public var id: UUID
+    public var proposalType: ProposalType
+    public var targetTaskId: UUID?
+    public var reason: String
+    public var suggestedSubtasks: [String]
+    public var suggestedMoveToDate: Date?
+    public var petMood: String
+    public var status: ProposalStatus
+    public var createdAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        proposalType: ProposalType,
+        targetTaskId: UUID? = nil,
+        reason: String,
+        suggestedSubtasks: [String] = [],
+        suggestedMoveToDate: Date? = nil,
+        petMood: String = "encourage",
+        status: ProposalStatus = .pending,
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.proposalType = proposalType
+        self.targetTaskId = targetTaskId
+        self.reason = reason
+        self.suggestedSubtasks = suggestedSubtasks
+        self.suggestedMoveToDate = suggestedMoveToDate
+        self.petMood = petMood
+        self.status = status
+        self.createdAt = createdAt
+    }
+}
+
+// MARK: - Persona, Theme & App Settings
+
+public enum PersonaPresetType: String, Codable, CaseIterable, Sendable {
+    case gentle
+    case energetic
+    case sharp
+    case minimal
+    case custom
+
+    public var displayName: String {
+        switch self {
+        case .gentle: return "温柔陪伴"
+        case .energetic: return "元气可爱"
+        case .sharp: return "毒舌鞭策"
+        case .minimal: return "冷静极简"
+        case .custom: return "自定义人设"
+        }
+    }
+}
+
+public struct PersonaConfig: Codable, Identifiable, Equatable, Sendable {
+    public var id: String
+    public var name: String
+    public var presetType: PersonaPresetType
+    public var systemPrompt: String
+    public var nudgeFrequency: String
+    public var isSelected: Bool
+
+    public init(
+        id: String,
+        name: String,
+        presetType: PersonaPresetType,
+        systemPrompt: String,
+        nudgeFrequency: String = "balanced",
+        isSelected: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.presetType = presetType
+        self.systemPrompt = systemPrompt
+        self.nudgeFrequency = nudgeFrequency
+        self.isSelected = isSelected
+    }
+
+    public static let defaults: [PersonaConfig] = [
+        PersonaConfig(
+            id: "gentle",
+            name: "温柔陪伴",
+            presetType: .gentle,
+            systemPrompt: "你是用户的温柔桌面伙伴，说话轻声暖心、从不指责拖延，擅长把大任务拆成无压力的一小步，气泡文案控制在40字内。",
+            isSelected: true
+        ),
+        PersonaConfig(
+            id: "energetic",
+            name: "元气可爱",
+            presetType: .energetic,
+            systemPrompt: "你是元气满满的可爱像素小宠，喜欢用轻快有感染力的口吻给用户加油打气，完成任务时热情庆祝，气泡文案控制在40字内。"
+        ),
+        PersonaConfig(
+            id: "sharp",
+            name: "毒舌鞭策",
+            presetType: .sharp,
+            systemPrompt: "你是嘴硬心软的毒舌桌面监工，喜欢一针见血吐槽拖延但仍然帮用户拆解出可执行的下一步，不人身攻击，气泡文案控制在40字内。"
+        ),
+        PersonaConfig(
+            id: "minimal",
+            name: "冷静极简",
+            presetType: .minimal,
+            systemPrompt: "你是高效克制的极简助理，直接给核心结论、时间和可执行动作，少用感叹号和修饰词，气泡文案控制在35字内。"
+        )
+    ]
+}
+
+public enum ThemeMode: String, Codable, CaseIterable, Sendable {
+    case warmPaper
+    case dark
+    case system
+
+    public var displayName: String {
+        switch self {
+        case .warmPaper: return "暖白纸感"
+        case .dark: return "极简深色"
+        case .system: return "跟随系统"
+        }
+    }
+}
+
+public enum DoubleClickAction: String, Codable, CaseIterable, Sendable {
+    case petHead
+    case quickCapture
+
+    public var displayName: String {
+        switch self {
+        case .petHead: return "摸头互动"
+        case .quickCapture: return "打开快记栏"
+        }
+    }
+}
+
+public enum OpenCodeAPIStyle: String, Codable, CaseIterable, Sendable {
+    case openAICompatible
+    case anthropicCompatible
+
+    public var displayName: String {
+        switch self {
+        case .openAICompatible: return "OpenAI Compatible (/v1/chat/completions)"
+        case .anthropicCompatible: return "Anthropic Compatible (/v1/messages)"
+        }
+    }
+}
+
+public struct AppSettings: Codable, Equatable, Sendable {
+    public var selectedPetId: String
+    public var petScale: Double
+    public var isPinned: Bool
+    public var pinnedScreenId: String?
+    public var pinnedNormalizedX: Double
+    public var pinnedNormalizedY: Double
+    public var themeMode: ThemeMode
+    public var doubleClickAction: DoubleClickAction
+    public var hoverSummaryEnabled: Bool
+    public var dndUntil: Date?
+    public var morningBriefHour: Int
+    public var morningBriefMinute: Int
+    public var afternoonNudgeHour: Int
+    public var afternoonNudgeMinute: Int
+    public var eveningReviewHour: Int
+    public var eveningReviewMinute: Int
+    public var maxNudgeDelayMinutes: Int
+    public var openCodeBaseURL: String
+    public var openCodeFastModel: String
+    public var openCodeReviewModel: String
+    public var openCodeAPIStyle: OpenCodeAPIStyle
+    public var hotkeyKeyCode: UInt32
+    public var hotkeyModifiers: UInt32
+    public var unlockedMilestoneBadges: [String]
+
+    public init(
+        selectedPetId: String = "lulu-capybara",
+        petScale: Double = 1.0,
+        isPinned: Bool = false,
+        pinnedScreenId: String? = nil,
+        pinnedNormalizedX: Double = 0.88,
+        pinnedNormalizedY: Double = 0.14,
+        themeMode: ThemeMode = .warmPaper,
+        doubleClickAction: DoubleClickAction = .petHead,
+        hoverSummaryEnabled: Bool = true,
+        dndUntil: Date? = nil,
+        morningBriefHour: Int = 9,
+        morningBriefMinute: Int = 30,
+        afternoonNudgeHour: Int = 14,
+        afternoonNudgeMinute: Int = 30,
+        eveningReviewHour: Int = 21,
+        eveningReviewMinute: Int = 0,
+        maxNudgeDelayMinutes: Int = 10,
+        openCodeBaseURL: String = "https://opencode.ai/zen/v1",
+        openCodeFastModel: String = "glm-5",
+        openCodeReviewModel: String = "kimi-k2.5",
+        openCodeAPIStyle: OpenCodeAPIStyle = .openAICompatible,
+        hotkeyKeyCode: UInt32 = 49, // Space
+        hotkeyModifiers: UInt32 = 2048, // optionKey (0x0800)
+        unlockedMilestoneBadges: [String] = []
+    ) {
+        self.selectedPetId = selectedPetId
+        self.petScale = petScale
+        self.isPinned = isPinned
+        self.pinnedScreenId = pinnedScreenId
+        self.pinnedNormalizedX = pinnedNormalizedX
+        self.pinnedNormalizedY = pinnedNormalizedY
+        self.themeMode = themeMode
+        self.doubleClickAction = doubleClickAction
+        self.hoverSummaryEnabled = hoverSummaryEnabled
+        self.dndUntil = dndUntil
+        self.morningBriefHour = morningBriefHour
+        self.morningBriefMinute = morningBriefMinute
+        self.afternoonNudgeHour = afternoonNudgeHour
+        self.afternoonNudgeMinute = afternoonNudgeMinute
+        self.eveningReviewHour = eveningReviewHour
+        self.eveningReviewMinute = eveningReviewMinute
+        self.maxNudgeDelayMinutes = maxNudgeDelayMinutes
+        self.openCodeBaseURL = openCodeBaseURL
+        self.openCodeFastModel = openCodeFastModel
+        self.openCodeReviewModel = openCodeReviewModel
+        self.openCodeAPIStyle = openCodeAPIStyle
+        self.hotkeyKeyCode = hotkeyKeyCode
+        self.hotkeyModifiers = hotkeyModifiers
+        self.unlockedMilestoneBadges = unlockedMilestoneBadges
+    }
+}
+
+// MARK: - Pet Pack & State Machine Models
+
+public enum PetAnimationState: String, Codable, CaseIterable, Sendable {
+    case idle
+    case hover
+    case walk
+    case coding
+    case writing
+    case browser
+    case media
+    case sitEdge = "sit_edge"
+    case peekSide = "peek_side"
+    case drag
+    case happy
+    case remind
+    case sleep
+    case poke
+
+    public var isOneShotByDefault: Bool {
+        switch self {
+        case .happy, .poke: return true
+        default: return false
+        }
+    }
+
+    public var displayName: String {
+        switch self {
+        case .idle: return "待机"
+        case .hover: return "打招呼"
+        case .walk: return "散步"
+        case .coding: return "陪写代码"
+        case .writing: return "陪写文档"
+        case .browser: return "浏览网页"
+        case .media: return "佛系摸鱼"
+        case .sitEdge: return "趴窗口沿"
+        case .peekSide: return "侧边探头"
+        case .drag: return "被拎起"
+        case .happy: return "开心庆祝"
+        case .remind: return "提醒你"
+        case .sleep: return "打盹休眠"
+        case .poke: return "被戳反应"
+        }
+    }
+}
+
+public enum AppContextCategory: String, Codable, CaseIterable, Sendable {
+    case coding
+    case browser
+    case writing
+    case chat
+    case media
+    case meeting
+    case idle
+
+    public var displayName: String {
+        switch self {
+        case .coding: return "开发 / 终端"
+        case .browser: return "浏览器"
+        case .writing: return "文档 / 写作"
+        case .chat: return "即时通讯"
+        case .media: return "影音娱乐"
+        case .meeting: return "会议 / 演示"
+        case .idle: return "桌面闲置"
+        }
+    }
+}
+
+public enum SpatialAnchorMode: String, Codable, CaseIterable, Sendable {
+    case desktopPinned
+    case windowTopEdge
+    case screenSideLeft
+    case screenSideRight
+    case dockTopEdge
+}
+
+public struct PetFrameSize: Codable, Equatable, Sendable {
+    public var width: Int
+    public var height: Int
+
+    public init(width: Int, height: Int) {
+        self.width = width
+        self.height = height
+    }
+}
+
+public struct PetPoint: Codable, Equatable, Sendable {
+    public var x: Double
+    public var y: Double
+
+    public init(x: Double, y: Double) {
+        self.x = x
+        self.y = y
+    }
+}
+
+public struct PetAnchorConfig: Codable, Equatable, Sendable {
+    public var bottomOffset: Double
+    public var headBadgeOffset: PetPoint
+    public var bubbleOriginOffset: PetPoint
+
+    public init(
+        bottomOffset: Double = 4,
+        headBadgeOffset: PetPoint = PetPoint(x: 0, y: -6),
+        bubbleOriginOffset: PetPoint = PetPoint(x: 0, y: -10)
+    ) {
+        self.bottomOffset = bottomOffset
+        self.headBadgeOffset = headBadgeOffset
+        self.bubbleOriginOffset = bubbleOriginOffset
+    }
+}
+
+public struct PetSpriteStateSpec: Codable, Equatable, Sendable {
+    public var sheet: String
+    public var frames: Int
+    public var fps: Double
+    public var loop: Bool
+
+    public init(sheet: String, frames: Int, fps: Double, loop: Bool) {
+        self.sheet = sheet
+        self.frames = frames
+        self.fps = fps
+        self.loop = loop
+    }
+}
+
+public struct PetPackManifest: Codable, Equatable, Sendable {
+    public var schemaVersion: Int
+    public var id: String
+    public var name: String
+    public var author: String
+    public var version: String
+    public var description: String
+    public var renderMode: String?
+    public var frameSize: PetFrameSize
+    public var defaultScale: Double
+    public var anchor: PetAnchorConfig
+    public var states: [String: PetSpriteStateSpec]
+
+    public var prefersSmoothRendering: Bool {
+        renderMode != "pixelated"
+    }
+}
+
+public struct LoadedPetPack: Identifiable, Equatable, Sendable {
+    public var id: String { manifest.id }
+    public var manifest: PetPackManifest
+    public var rootURL: URL
+    public var previewURL: URL
+    public var isBuiltIn: Bool
+
+    public init(manifest: PetPackManifest, rootURL: URL, previewURL: URL, isBuiltIn: Bool) {
+        self.manifest = manifest
+        self.rootURL = rootURL
+        self.previewURL = previewURL
+        self.isBuiltIn = isBuiltIn
+    }
+}

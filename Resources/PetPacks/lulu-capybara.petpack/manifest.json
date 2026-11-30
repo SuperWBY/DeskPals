@@ -1,0 +1,111 @@
+{
+  "schemaVersion": 1,
+  "id": "lulu-capybara",
+  "name": "噜噜",
+  "author": "DeskPals",
+  "version": "1.0.0",
+  "description": "头顶小橘子、穿橙色短裤的软萌水豚：戴圆框眼镜敲电脑、抛接橘子庆祝、举橙旗提醒。",
+  "renderMode": "smooth",
+  "frameSize": {
+    "width": 256,
+    "height": 256
+  },
+  "defaultScale": 0.44,
+  "anchor": {
+    "bottomOffset": 4,
+    "headBadgeOffset": {
+      "x": 0,
+      "y": -6
+    },
+    "bubbleOriginOffset": {
+      "x": 0,
+      "y": -10
+    }
+  },
+  "states": {
+    "idle": {
+      "sheet": "sprites/idle.png",
+      "frames": 4,
+      "fps": 5.0,
+      "loop": true
+    },
+    "hover": {
+      "sheet": "sprites/hover.png",
+      "frames": 4,
+      "fps": 7.0,
+      "loop": true
+    },
+    "walk": {
+      "sheet": "sprites/walk.png",
+      "frames": 4,
+      "fps": 8.0,
+      "loop": true
+    },
+    "coding": {
+      "sheet": "sprites/coding.png",
+      "frames": 4,
+      "fps": 5.0,
+      "loop": true
+    },
+    "writing": {
+      "sheet": "sprites/writing.png",
+      "frames": 4,
+      "fps": 5.0,
+      "loop": true
+    },
+    "browser": {
+      "sheet": "sprites/browser.png",
+      "frames": 4,
+      "fps": 5.0,
+      "loop": true
+    },
+    "media": {
+      "sheet": "sprites/media.png",
+      "frames": 4,
+      "fps": 4.0,
+      "loop": true
+    },
+    "sit_edge": {
+      "sheet": "sprites/sit_edge.png",
+      "frames": 4,
+      "fps": 4.5,
+      "loop": true
+    },
+    "peek_side": {
+      "sheet": "sprites/peek_side.png",
+      "frames": 4,
+      "fps": 5.5,
+      "loop": true
+    },
+    "drag": {
+      "sheet": "sprites/drag.png",
+      "frames": 4,
+      "fps": 8.0,
+      "loop": true
+    },
+    "happy": {
+      "sheet": "sprites/happy.png",
+      "frames": 4,
+      "fps": 9.0,
+      "loop": false
+    },
+    "remind": {
+      "sheet": "sprites/remind.png",
+      "frames": 4,
+      "fps": 7.5,
+      "loop": true
+    },
+    "sleep": {
+      "sheet": "sprites/sleep.png",
+      "frames": 4,
+      "fps": 3.0,
+      "loop": true
+    },
+    "poke": {
+      "sheet": "sprites/poke.png",
+      "frames": 4,
+      "fps": 9.5,
+      "loop": false
+    }
+  }
+}

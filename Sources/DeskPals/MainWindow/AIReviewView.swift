@@ -1,0 +1,211 @@
+import DeskPalsCore
+import SwiftUI
+
+struct AIReviewView: View {
+    @ObservedObject var coordinator: AppCoordinator
+    @State private var reviewResult: AIWeeklyReviewResult?
+    @State private var isGeneratingReview = false
+    @State private var newMemoryText = ""
+    @State private var newMemoryCategory: MemoryCategory = .preference
+
+    private var palette: ThemePalette {
+        ThemePalette.resolve(coordinator.settings.themeMode)
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                // Header actions
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("OpenCode Go AI 副驾 · 复盘与本地习惯记忆")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundColor(palette.primaryText)
+                        Text("AI 只提出建议，所有任务修改由你确认；记忆完全存放在本机，可随时编辑或删除。")
+                            .font(.system(size: 12))
+                            .foregroundColor(palette.secondaryText)
+                    }
+                    Spacer()
+                    Button {
+                        isGeneratingReview = true
+                        Task {
+                            let res = await coordinator.runWeeklyReview()
+                            await MainActor.run {
+                                self.reviewResult = res
+                                self.isGeneratingReview = false
+                            }
+                        }
+                    } label: {
+                        if isGeneratingReview {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Label("生成本周 AI 复盘", systemImage: "sparkles")
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(palette.accent)
+                }
+
+                // Weekly Review Output Card
+                if let rev = reviewResult {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("本周复盘总结")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundColor(palette.primaryText)
+                        Text(rev.summary)
+                            .font(.system(size: 13))
+                            .foregroundColor(palette.primaryText)
+                        if !rev.highlights.isEmpty {
+                            Text("亮点：\(rev.highlights.joined(separator: " · "))")
+                                .font(.system(size: 12))
+                                .foregroundColor(palette.success)
+                        }
+                        Text("卡点观察：\(rev.bottleneck)")
+                            .font(.system(size: 12))
+                            .foregroundColor(palette.accent)
+                        Text("下周建议：\(rev.nextWeekAdvice)")
+                            .font(.system(size: 12))
+                            .foregroundColor(palette.secondaryText)
+
+                        if !rev.memoryCandidates.isEmpty {
+                            Divider().overlay(palette.border)
+                            Text("建议记入本地习惯（点击采纳）：")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(palette.secondaryText)
+                            ForEach(rev.memoryCandidates, id: \.content) { cand in
+                                HStack {
+                                    Text(cand.content)
+                                        .font(.system(size: 12))
+                                        .foregroundColor(palette.primaryText)
+                                    Spacer()
+                                    Button("记住这条") {
+                                        let cat = MemoryCategory(rawValue: cand.category ?? "preference") ?? .preference
+                                        coordinator.addHabitMemory(category: cat, content: cand.content, confidence: cand.confidence ?? 0.8)
+                                    }
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(palette.accent)
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+                    .padding(14)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(palette.cardBackground))
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(palette.border, lineWidth: 1))
+                }
+
+                // Co-Pilot Pending Proposals
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("AI 副驾待确认提议")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundColor(palette.primaryText)
+                        Spacer()
+                        Button("扫描卡壳任务") {
+                            coordinator.analyzeStalledTasksNow()
+                        }
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(palette.accent)
+                        .buttonStyle(.plain)
+                    }
+
+                    let pending = coordinator.proposals.filter { $0.status == .pending }
+                    if pending.isEmpty {
+                        Text("目前没有待确认提议。如果某个任务连续顺延 2 次以上，宠物会主动提议帮你拆成小步。")
+                            .font(.system(size: 12))
+                            .foregroundColor(palette.secondaryText)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(RoundedRectangle(cornerRadius: 10).fill(palette.cardBackground))
+                    } else {
+                        ForEach(pending) { prop in
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(prop.reason)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(palette.primaryText)
+                                ForEach(prop.suggestedSubtasks, id: \.self) { sub in
+                                    Text("• \(sub)")
+                                        .font(.system(size: 12))
+                                        .foregroundColor(palette.secondaryText)
+                                }
+                                HStack(spacing: 12) {
+                                    Button("采纳并创建子步骤") { coordinator.acceptProposal(prop) }
+                                        .buttonStyle(.borderedProminent)
+                                        .tint(palette.success)
+                                        .controlSize(.small)
+                                    Button("忽略") { coordinator.dismissProposal(prop) }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                }
+                            }
+                            .padding(12)
+                            .background(RoundedRectangle(cornerRadius: 10).fill(palette.cardBackground))
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.border, lineWidth: 0.8))
+                        }
+                    }
+                }
+
+                // Local Habit Memories
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("轻度本地习惯记忆（\(coordinator.habitMemories.count)）")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundColor(palette.primaryText)
+
+                    HStack(spacing: 8) {
+                        Picker("", selection: $newMemoryCategory) {
+                            ForEach(MemoryCategory.allCases, id: \.self) { cat in
+                                Text(cat.displayName).tag(cat)
+                            }
+                        }
+                        .frame(width: 110)
+
+                        TextField("手动添加一条习惯偏好（如：上午 10-12 点适合写核心代码）", text: $newMemoryText)
+                            .textFieldStyle(.roundedBorder)
+
+                        Button("添加") {
+                            let txt = newMemoryText.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !txt.isEmpty else { return }
+                            coordinator.addHabitMemory(category: newMemoryCategory, content: txt)
+                            newMemoryText = ""
+                        }
+                    }
+
+                    ForEach(coordinator.habitMemories) { mem in
+                        HStack(spacing: 10) {
+                            Toggle("", isOn: Binding(
+                                get: { mem.isEnabled },
+                                set: { coordinator.toggleHabitMemory(mem, enabled: $0) }
+                            ))
+                            .labelsHidden()
+
+                            Text(mem.category.displayName)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(palette.accent)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(RoundedRectangle(cornerRadius: 5).fill(palette.accent.opacity(0.12)))
+
+                            Text(mem.content)
+                                .font(.system(size: 12.5))
+                                .foregroundColor(mem.isEnabled ? palette.primaryText : palette.secondaryText)
+
+                            Spacer()
+
+                            Button {
+                                coordinator.deleteHabitMemory(mem)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .foregroundColor(palette.secondaryText)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 9).fill(palette.cardBackground))
+                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(palette.border, lineWidth: 0.7))
+                    }
+                }
+            }
+            .padding(20)
+        }
+    }
+}

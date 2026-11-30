@@ -1,0 +1,807 @@
+import AppKit
+import DeskPalsCore
+import Foundation
+import SwiftUI
+import UserNotifications
+
+@MainActor
+final class AppCoordinator: ObservableObject {
+    @Published var tasks: [TaskItem] = []
+    @Published var recurrenceRules: [RecurrenceRule] = []
+    @Published var completionLogs: [TaskCompletionLog] = []
+    @Published var habitMemories: [HabitMemoryItem] = []
+    @Published var proposals: [CoPilotProposal] = []
+    @Published var personas: [PersonaConfig] = []
+    @Published var settings: AppSettings
+    @Published var petPacks: [LoadedPetPack] = []
+    @Published var currentAppCategory: AppContextCategory = .idle
+    @Published var focusSecondsRemaining: Int = 0
+    @Published var selectedMainTab: MainWindowTab = .tasks
+
+    let store: SQLiteStore
+    private let packLoader = PetPackLoader()
+    private let stateMachine = PetStateMachine()
+    private let aiClient = OpenCodeGoClient()
+    private let reminderEngine = ReminderEngine()
+
+    private let appObserver = FrontmostAppObserver()
+    private let windowTracker = WindowTracker()
+    private let idleDetector = ActivityIdleDetector()
+    private let anchorCoordinator = AnchorCoordinator()
+    private lazy var hotkeyManager = GlobalHotkeyManager { [weak self] in
+        self?.toggleQuickCapture()
+    }
+
+    private let petPanel = PetPanelController()
+    private let bubblePanel = BubblePanelController()
+    private lazy var quickCapture = QuickCapturePanelController(coordinator: self)
+    private lazy var todayPopover = TodayPopoverController(coordinator: self)
+    private var mainWindow: NSWindow?
+
+    private var tickTimer: Timer?
+    private var focusTimer: Timer?
+    private var isFullscreenWindowActive = false
+    private var appJustSwitchedFlag = false
+
+    var currentPet: LoadedPetPack? {
+        petPacks.first(where: { $0.id == settings.selectedPetId }) ?? petPacks.first
+    }
+
+    var currentPersona: PersonaConfig {
+        personas.first(where: { $0.isSelected }) ?? personas.first ?? PersonaConfig.defaults[0]
+    }
+
+    init() {
+        do {
+            self.store = try SQLiteStore()
+            self.settings = try store.loadSettings()
+        } catch {
+            fatalError("Failed to initialize DeskPals local SQLite store: \(error)")
+        }
+
+        loadAllStateFromDisk()
+        configureCallbacks()
+        startObservers()
+        refreshPetVisualsAndPosition(animated: false)
+        petPanel.show()
+    }
+
+    private func loadAllStateFromDisk() {
+        petPacks = packLoader.loadAllPacks()
+        tasks = (try? store.fetchAllTasks()) ?? []
+        recurrenceRules = (try? store.fetchRecurrenceRules()) ?? []
+        completionLogs = (try? store.fetchCompletionLogs()) ?? []
+        habitMemories = (try? store.fetchHabitMemories()) ?? []
+        proposals = (try? store.fetchProposals()) ?? []
+        personas = (try? store.fetchPersonas()) ?? PersonaConfig.defaults
+
+        if tasks.isEmpty && (try? store.getKV(key: "did_seed_welcome")) == nil {
+            try? store.setKV(key: "did_seed_welcome", value: "1")
+            let sampleToday = TaskItem(
+                title: "按 ⌥ + Space 试试用自然语言添加第一条任务",
+                bucket: .today,
+                priority: .medium,
+                estimatedMinutes: 5,
+                tags: ["新手引导"]
+            )
+            let sampleInbox = TaskItem(
+                title: "在「设置」填入 OpenCode Go Key 解锁 AI 排期与周复盘",
+                bucket: .inbox,
+                priority: .low,
+                estimatedMinutes: 5,
+                tags: ["配置"]
+            )
+            try? store.upsertTask(sampleToday)
+            try? store.upsertTask(sampleInbox)
+            tasks = (try? store.fetchAllTasks()) ?? []
+        }
+    }
+
+    private func configureCallbacks() {
+        let canvas = petPanel.canvasView
+
+        canvas.onSingleClick = { [weak self] in
+            guard let self else { return }
+            self.todayPopover.toggle(nearPetFrame: self.petPanel.panel.frame)
+        }
+
+        canvas.onDoubleClick = { [weak self] in
+            guard let self else { return }
+            if self.settings.doubleClickAction == .quickCapture {
+                self.toggleQuickCapture()
+            } else {
+                self.stateMachine.triggerOneShot(.happy, badge: "❤️", duration: 2.2)
+                self.refreshPetSprite()
+                self.showQuickPetBubble("蹭蹭你～今天一起稳稳推进！")
+            }
+        }
+
+        canvas.onHoverStart = { [weak self] in
+            self?.stateMachine.setHovering(true)
+            self?.refreshPetSprite()
+        }
+
+        canvas.onHoverSummaryRequested = { [weak self] in
+            guard let self, self.settings.hoverSummaryEnabled else { return }
+            let openToday = self.tasks.filter { ($0.status == .todo || $0.status == .inProgress) && $0.bucket != .inbox }
+            let summary: String
+            if let next = openToday.sorted(by: { ($0.effectiveTargetDate ?? .distantFuture) < ($1.effectiveTargetDate ?? .distantFuture) }).first {
+                summary = "待做 \(openToday.count) 件 · 下一件：\(next.title)"
+            } else {
+                summary = "今天待办已清空！按 ⌥ + Space 随时记一条"
+            }
+            self.bubblePanel.showBubble(
+                message: summary,
+                task: nil,
+                nearPetFrame: self.petPanel.panel.frame,
+                theme: self.settings.themeMode,
+                autoDismissSeconds: 4.0
+            )
+        }
+
+        canvas.onHoverEnd = { [weak self] in
+            self?.stateMachine.setHovering(false)
+            self?.refreshPetSprite()
+        }
+
+        canvas.onRubStarted = { [weak self] in
+            self?.stateMachine.setRubbing(true)
+            self?.refreshPetSprite()
+        }
+
+        canvas.onRubEnded = { [weak self] in
+            self?.stateMachine.setRubbing(false)
+            self?.refreshPetSprite()
+        }
+
+        canvas.onRapidPoke = { [weak self] in
+            guard let self else { return }
+            self.stateMachine.triggerOneShot(.poke, badge: "❗", duration: 1.8)
+            self.refreshPetSprite()
+            let line = self.currentPersona.presetType == .sharp
+                ? "别戳啦！有这手速快去勾掉一条任务！"
+                : "哎呀！吓我一跳～要加新任务吗？"
+            self.showQuickPetBubble(line)
+        }
+
+        canvas.onDragBegan = { [weak self] in
+            self?.todayPopover.hide()
+            self?.bubblePanel.hide()
+            self?.stateMachine.setDragging(true)
+            self?.refreshPetSprite()
+        }
+
+        canvas.onDragMoved = { [weak self] newOrigin in
+            self?.petPanel.move(to: newOrigin, animated: false)
+        }
+
+        canvas.onDragEnded = { [weak self] in
+            guard let self else { return }
+            self.stateMachine.setDragging(false)
+            let frame = self.petPanel.panel.frame
+            let snapped = self.anchorCoordinator.snapAfterDrag(origin: frame.origin, size: frame.size)
+            self.petPanel.move(to: snapped.snappedOrigin, animated: true)
+
+            self.updateSettings { s in
+                s.isPinned = true
+                s.pinnedScreenId = snapped.screenId
+                s.pinnedNormalizedX = snapped.normX
+                s.pinnedNormalizedY = snapped.normY
+            }
+            self.stateMachine.setContext(appCategory: self.currentAppCategory, anchor: snapped.mode)
+            self.refreshPetSprite()
+        }
+
+        canvas.onScaleDelta = { [weak self] delta in
+            guard let self else { return }
+            self.setPetScale(self.settings.petScale + delta)
+        }
+
+        canvas.contextMenuProvider = { [weak self] in
+            self?.buildContextMenu() ?? NSMenu()
+        }
+
+        bubblePanel.onStartNow = { [weak self] task in
+            self?.startFocusTimer(minutes: task.estimatedMinutes, task: task)
+        }
+        bubblePanel.onSnooze15 = { [weak self] task in
+            self?.deferTask(task, byMinutes: 15)
+        }
+        bubblePanel.onComplete = { [weak self] task in
+            self?.completeTask(task, source: "bubble")
+        }
+    }
+
+    private func startObservers() {
+        hotkeyManager.register(keyCode: settings.hotkeyKeyCode, modifiers: settings.hotkeyModifiers)
+
+        appObserver.onContextChanged = { [weak self] ctx, spaceChanged in
+            guard let self else { return }
+            self.currentAppCategory = ctx.category
+            self.appJustSwitchedFlag = true
+            let winInfo = self.windowTracker.activeWindowInfo(for: ctx.pid)
+            self.isFullscreenWindowActive = winInfo?.isFullscreen ?? false
+
+            let size = self.currentPetDisplaySize()
+            let placement = self.anchorCoordinator.computePlacement(
+                petSize: size,
+                settings: self.settings,
+                windowInfo: winInfo
+            )
+            if !self.settings.isPinned {
+                self.petPanel.move(to: placement.origin, animated: !spaceChanged)
+            }
+            self.stateMachine.setContext(appCategory: ctx.category, anchor: placement.mode)
+            self.refreshPetSprite()
+        }
+        appObserver.start()
+
+        idleDetector.onPointerMoved = { [weak self] pt in
+            self?.petPanel.canvasView.updatePointerGlobalLocation(pt)
+        }
+        idleDetector.start()
+
+        tickTimer = Timer.scheduledTimer(withTimeInterval: 15.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.evaluateRemindersAndOverload()
+            }
+        }
+    }
+
+    // MARK: - Task Actions & AI Flows
+
+    func toggleQuickCapture() {
+        todayPopover.hide()
+        quickCapture.toggle()
+    }
+
+    func captureTaskImmediately(rawText: String) {
+        let localParsed = LocalFallbackParser.parse(rawText)
+        var createdIds: [UUID] = []
+
+        for draft in localParsed.drafts {
+            var ruleId: UUID?
+            if var rec = draft.recurrence {
+                let taskId = UUID()
+                rec.taskTemplateId = taskId
+                ruleId = rec.id
+                try? store.upsertRecurrenceRule(rec)
+                let task = TaskItem(
+                    id: taskId,
+                    title: draft.title,
+                    bucket: draft.bucket,
+                    status: .todo,
+                    priority: draft.priority,
+                    dueAt: draft.dueAt,
+                    scheduledStart: draft.scheduledStart,
+                    estimatedMinutes: draft.estimatedMinutes,
+                    isHardDeadline: draft.isHardDeadline,
+                    recurrenceRuleId: ruleId,
+                    tags: draft.tags
+                )
+                try? store.upsertTask(task)
+                createdIds.append(task.id)
+            } else {
+                let task = TaskItem(
+                    title: draft.title,
+                    bucket: draft.bucket,
+                    status: .todo,
+                    priority: draft.priority,
+                    dueAt: draft.dueAt,
+                    scheduledStart: draft.scheduledStart,
+                    estimatedMinutes: draft.estimatedMinutes,
+                    isHardDeadline: draft.isHardDeadline,
+                    tags: draft.tags
+                )
+                try? store.upsertTask(task)
+                createdIds.append(task.id)
+            }
+        }
+
+        reloadTasksAndLogs()
+        stateMachine.triggerOneShot(.happy, badge: "✓", duration: 1.5)
+        refreshPetSprite()
+        showQuickPetBubble(localParsed.petAck)
+
+        // Async OpenCode Go enrichment when API Key is configured
+        if let key = KeychainHelper.loadAPIKey(), !key.isEmpty, createdIds.count == 1, let targetId = createdIds.first {
+            let persona = currentPersona
+            let currentSettings = settings
+            Task {
+                let aiParsed = await aiClient.parseTaskWithAI(
+                    input: rawText,
+                    settings: currentSettings,
+                    apiKey: key,
+                    persona: persona
+                )
+                await MainActor.run {
+                    guard let firstDraft = aiParsed.drafts.first,
+                          var existing = self.tasks.first(where: { $0.id == targetId }),
+                          existing.status == .todo else { return }
+                    existing.title = firstDraft.title
+                    existing.bucket = firstDraft.bucket
+                    existing.dueAt = firstDraft.dueAt
+                    existing.scheduledStart = firstDraft.scheduledStart
+                    existing.priority = firstDraft.priority
+                    existing.estimatedMinutes = firstDraft.estimatedMinutes
+                    existing.isHardDeadline = firstDraft.isHardDeadline
+                    if !firstDraft.tags.isEmpty {
+                        existing.tags = firstDraft.tags
+                    }
+                    try? self.store.upsertTask(existing)
+                    self.reloadTasksAndLogs()
+                }
+            }
+        }
+    }
+
+    func completeTask(_ task: TaskItem, source: String) {
+        try? store.markTaskCompleted(task, source: source)
+        reloadTasksAndLogs()
+        stateMachine.setUrgentReminding(false)
+        stateMachine.setGentleReminding(false)
+        stateMachine.triggerOneShot(.happy, badge: "🎉", duration: 2.2)
+        refreshPetSprite()
+        petPanel.canvasView.triggerSpringBounce(intensity: 0.2)
+
+        let remainingToday = tasks.filter { ($0.status == .todo || $0.status == .inProgress) && $0.bucket == .today }.count
+        if remainingToday == 0 {
+            showQuickPetBubble("太棒了！今日必做全部清零，好好歇会儿～")
+        } else {
+            showQuickPetBubble("搞定「\(task.title)」！还剩 \(remainingToday) 件～")
+        }
+    }
+
+    func deferTask(_ task: TaskItem, byMinutes minutes: Int) {
+        _ = try? store.deferTask(task, byMinutes: minutes)
+        reloadTasksAndLogs()
+        stateMachine.setUrgentReminding(false)
+        stateMachine.setGentleReminding(false)
+        refreshPetSprite()
+        showQuickPetBubble("好哒，往后顺延 \(minutes) 分钟，到点我再轻声叫你。")
+    }
+
+    func deferTaskToTomorrow(_ task: TaskItem) {
+        let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
+        let morning = Calendar.current.date(bySettingHour: 10, minute: 0, second: 0, of: tomorrow) ?? tomorrow
+        _ = try? store.deferTask(task, toDate: morning)
+        reloadTasksAndLogs()
+    }
+
+    func moveTaskToToday(_ task: TaskItem) {
+        var updated = task
+        updated.bucket = .today
+        try? store.upsertTask(updated)
+        reloadTasksAndLogs()
+    }
+
+    func deleteTask(_ task: TaskItem) {
+        try? store.deleteTask(id: task.id)
+        reloadTasksAndLogs()
+    }
+
+    func askAI(question: String) async -> String {
+        let key = KeychainHelper.loadAPIKey()
+        return await aiClient.askCoPilot(
+            question: question,
+            tasks: tasks,
+            memories: habitMemories,
+            appContext: currentAppCategory,
+            persona: currentPersona,
+            settings: settings,
+            apiKey: key
+        )
+    }
+
+    func testOpenCodeConnection(apiKey: String) async -> String {
+        do {
+            let reply = try await aiClient.testConnection(settings: settings, apiKey: apiKey)
+            return "连接成功：\(reply)"
+        } catch {
+            return "连接失败：\(error.localizedDescription)"
+        }
+    }
+
+    func analyzeStalledTasksNow() {
+        let stalled = tasks.filter { ($0.status == .todo || $0.status == .inProgress) && $0.deferCount >= 2 }
+        guard let target = stalled.first else {
+            showQuickPetBubble("太稳啦，目前没有连续拖延的任务需要拆解！")
+            return
+        }
+        let key = KeychainHelper.loadAPIKey()
+        let snapshotTasks = tasks
+        let snapshotMemories = habitMemories
+        let persona = currentPersona
+        let currentSettings = settings
+        Task {
+            let prop = await aiClient.generateStalledProposal(
+                for: target,
+                tasks: snapshotTasks,
+                memories: snapshotMemories,
+                persona: persona,
+                settings: currentSettings,
+                apiKey: key
+            )
+            await MainActor.run {
+                try? self.store.upsertProposal(prop)
+                self.proposals = (try? self.store.fetchProposals()) ?? []
+                self.showQuickPetBubble("发现「\(target.title)」有点卡壳，我准备了拆解提议，点我看详情～")
+            }
+        }
+    }
+
+    func acceptProposal(_ proposal: CoPilotProposal) {
+        var updatedProp = proposal
+        updatedProp.status = .accepted
+        try? store.upsertProposal(updatedProp)
+
+        for stepTitle in proposal.suggestedSubtasks {
+            let sub = TaskItem(
+                title: stepTitle,
+                bucket: .today,
+                priority: .medium,
+                estimatedMinutes: 10,
+                parentTaskId: proposal.targetTaskId,
+                tags: ["AI拆解"]
+            )
+            try? store.upsertTask(sub)
+        }
+        reloadTasksAndLogs()
+        proposals = (try? store.fetchProposals()) ?? []
+        stateMachine.triggerOneShot(.happy, badge: "💡", duration: 2.0)
+        refreshPetSprite()
+    }
+
+    func dismissProposal(_ proposal: CoPilotProposal) {
+        var updatedProp = proposal
+        updatedProp.status = .dismissed
+        try? store.upsertProposal(updatedProp)
+        proposals = (try? store.fetchProposals()) ?? []
+    }
+
+    func runWeeklyReview() async -> AIWeeklyReviewResult {
+        let key = KeychainHelper.loadAPIKey()
+        let weekAgo = Calendar.current.date(byAdding: .day, value: -7, to: Date()) ?? Date()
+        let recentLogs = (try? store.fetchCompletionLogs(since: weekAgo)) ?? completionLogs
+        return await aiClient.generateWeeklyReview(
+            tasks: tasks,
+            logs: recentLogs,
+            memories: habitMemories,
+            persona: currentPersona,
+            settings: settings,
+            apiKey: key
+        )
+    }
+
+    func addHabitMemory(category: MemoryCategory, content: String, confidence: Double = 0.85) {
+        let item = HabitMemoryItem(category: category, content: content, confidence: confidence)
+        try? store.upsertHabitMemory(item)
+        habitMemories = (try? store.fetchHabitMemories()) ?? []
+    }
+
+    func toggleHabitMemory(_ item: HabitMemoryItem, enabled: Bool) {
+        var updated = item
+        updated.isEnabled = enabled
+        updated.updatedAt = Date()
+        try? store.upsertHabitMemory(updated)
+        habitMemories = (try? store.fetchHabitMemories()) ?? []
+    }
+
+    func deleteHabitMemory(_ item: HabitMemoryItem) {
+        try? store.deleteHabitMemory(id: item.id)
+        habitMemories = (try? store.fetchHabitMemories()) ?? []
+    }
+
+    // MARK: - Focus Timer & Reminder Polling
+
+    func startFocusTimer(minutes: Int, task: TaskItem?) {
+        focusTimer?.invalidate()
+        focusSecondsRemaining = max(60, minutes * 60)
+        stateMachine.setFocusing(true)
+        refreshPetSprite()
+        let titleHint = task.map { "「\($0.title)」" } ?? "当前任务"
+        showQuickPetBubble("专注 \(minutes) 分钟开始！我陪着你一起做 \(titleHint)～")
+
+        focusTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                if self.focusSecondsRemaining > 1 {
+                    self.focusSecondsRemaining -= 1
+                } else {
+                    self.stopFocusTimer(completedNaturally: true)
+                }
+            }
+        }
+    }
+
+    func stopFocusTimer(completedNaturally: Bool = false) {
+        focusTimer?.invalidate()
+        focusTimer = nil
+        focusSecondsRemaining = 0
+        stateMachine.setFocusing(false)
+        if completedNaturally {
+            stateMachine.triggerOneShot(.happy, badge: "🎉", duration: 2.5)
+            showQuickPetBubble("专注时间到啦！辛苦了，起来活动一下肩膀吧～")
+        }
+        refreshPetSprite()
+    }
+
+    private func evaluateRemindersAndOverload() {
+        let now = Date()
+        let isDND = settings.dndUntil.map { $0 > now } ?? false
+        stateMachine.setDND(isDND)
+
+        let todayOpenCount = tasks.filter { ($0.status == .todo || $0.status == .inProgress) && $0.bucket == .today }.count
+        stateMachine.setOverloaded(todayOpenCount >= 8)
+
+        let env = NudgeEnvironment(
+            isDND: isDND,
+            isFullscreenVideoOrPresentation: isFullscreenWindowActive,
+            isInMeeting: currentAppCategory == .meeting,
+            secondsSinceLastInput: idleDetector.secondsSinceLastKeyOrMouseInput(),
+            appJustSwitched: appJustSwitchedFlag
+        )
+        appJustSwitchedFlag = false
+
+        let result = reminderEngine.poll(
+            tasks: tasks,
+            settings: settings,
+            persona: currentPersona,
+            env: env,
+            now: now
+        )
+
+        if let first = result.toDeliver.first {
+            if first.isUrgent {
+                stateMachine.setUrgentReminding(true)
+            } else {
+                stateMachine.setGentleReminding(true)
+            }
+            refreshPetSprite()
+            bubblePanel.showBubble(
+                message: first.event.message,
+                task: first.task,
+                nearPetFrame: petPanel.panel.frame,
+                theme: settings.themeMode,
+                autoDismissSeconds: first.isUrgent ? 14.0 : 8.0
+            )
+            if first.isUrgent {
+                sendSystemNotificationFallback(title: currentPet?.manifest.name ?? "DeskPals", body: first.event.message)
+            }
+        }
+    }
+
+    private func sendSystemNotificationFallback(title: String, body: String) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(req)
+    }
+
+    // MARK: - Slash Commands, Pet Library & Settings
+
+    func executeSlashCommand(_ raw: String) {
+        let parts = raw.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: " ").map(String.init)
+        guard let cmd = parts.first?.lowercased() else { return }
+
+        switch cmd {
+        case "/dnd":
+            let mins = parseDurationMinutes(parts.dropFirst().first) ?? 60
+            let currentlyDND = settings.dndUntil.map { $0 > Date() } ?? false
+            if currentlyDND && parts.count == 1 {
+                updateSettings { $0.dndUntil = nil }
+                stateMachine.setDND(false)
+                showQuickPetBubble("勿扰模式已关闭，我醒来陪你啦！")
+            } else {
+                updateSettings { $0.dndUntil = Date().addingTimeInterval(TimeInterval(mins * 60)) }
+                stateMachine.setDND(true)
+                showQuickPetBubble("好的，接下来 \(mins) 分钟我乖乖打盹不打扰你。")
+            }
+            refreshPetSprite()
+
+        case "/focus":
+            let mins = parseDurationMinutes(parts.dropFirst().first) ?? 25
+            let topTask = tasks.first(where: { ($0.status == .todo || $0.status == .inProgress) && $0.bucket == .today })
+            startFocusTimer(minutes: mins, task: topTask)
+
+        case "/week":
+            openMainWindow(tab: .tasks)
+
+        case "/pin":
+            togglePinnedMode()
+
+        case "/size":
+            let arg = parts.dropFirst().first?.lowercased()
+            switch arg {
+            case "s": setPetScale(0.75)
+            case "l": setPetScale(1.4)
+            default: setPetScale(1.0)
+            }
+
+        case "/pet":
+            openMainWindow(tab: .petLibrary)
+
+        default:
+            showQuickPetBubble("暂不认识指令 \(cmd)，试试 /dnd、/focus、/week 或 /pet～")
+        }
+    }
+
+    private func parseDurationMinutes(_ token: String?) -> Int? {
+        guard let token = token?.lowercased() else { return nil }
+        if token.hasSuffix("h"), let v = Int(token.dropLast()) { return v * 60 }
+        if token.hasSuffix("m"), let v = Int(token.dropLast()) { return v }
+        return Int(token)
+    }
+
+    func selectPet(id: String) {
+        updateSettings { $0.selectedPetId = id }
+        stateMachine.setPreviewOverride(nil)
+        refreshPetVisualsAndPosition(animated: true)
+        stateMachine.triggerOneShot(.happy, badge: "✨", duration: 1.8)
+        refreshPetSprite()
+    }
+
+    func previewPetAction(_ state: PetAnimationState?) {
+        stateMachine.setPreviewOverride(state)
+        refreshPetSprite()
+    }
+
+    func importPetPack(from url: URL) throws {
+        _ = try packLoader.importPack(from: url)
+        petPacks = packLoader.loadAllPacks()
+    }
+
+    func selectPersona(id: String) {
+        var updated: [PersonaConfig] = []
+        for var p in personas {
+            p.isSelected = (p.id == id)
+            try? store.savePersona(p)
+            updated.append(p)
+        }
+        personas = updated
+    }
+
+    func updateCurrentPersonaPrompt(_ prompt: String) {
+        var current = currentPersona
+        current.systemPrompt = prompt
+        try? store.savePersona(current)
+        personas = (try? store.fetchPersonas()) ?? personas
+    }
+
+    func setPetScale(_ newScale: Double) {
+        let clamped = min(2.0, max(0.5, newScale))
+        updateSettings { $0.petScale = clamped }
+        refreshPetVisualsAndPosition(animated: false)
+    }
+
+    func togglePinnedMode() {
+        let nextPinned = !settings.isPinned
+        updateSettings { $0.isPinned = nextPinned }
+        if nextPinned {
+            showQuickPetBubble("已钉在当前位置，我乖乖待在这里不乱跑～")
+        } else {
+            showQuickPetBubble("切换为智能伴随！我会跟着你的活跃窗口走啦。")
+            refreshPetVisualsAndPosition(animated: true)
+        }
+    }
+
+    func updateSettings(_ mutate: (inout AppSettings) -> Void) {
+        var copy = settings
+        mutate(&copy)
+        settings = copy
+        try? store.saveSettings(copy)
+    }
+
+    func openMainWindow(tab: MainWindowTab = .tasks) {
+        selectedMainTab = tab
+        if mainWindow == nil {
+            let root = MainWindowView(
+                coordinator: self,
+                selectedTab: Binding(
+                    get: { [weak self] in self?.selectedMainTab ?? .tasks },
+                    set: { [weak self] in self?.selectedMainTab = $0 }
+                )
+            )
+            let win = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 920, height: 620),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                backing: .buffered,
+                defer: false
+            )
+            win.title = "DeskPals 工作台"
+            win.center()
+            win.isReleasedWhenClosed = false
+            win.contentView = NSHostingView(rootView: root)
+            self.mainWindow = win
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        mainWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    // MARK: - Visual Refresh Helpers
+
+    private func reloadTasksAndLogs() {
+        tasks = (try? store.fetchAllTasks()) ?? []
+        recurrenceRules = (try? store.fetchRecurrenceRules()) ?? []
+        completionLogs = (try? store.fetchCompletionLogs()) ?? []
+    }
+
+    private func currentPetDisplaySize() -> CGSize {
+        let base = currentPet?.manifest.frameSize ?? PetFrameSize(width: 256, height: 256)
+        let defaultScale = currentPet?.manifest.defaultScale ?? 0.44
+        let side = max(56, min(260, CGFloat(base.width) * CGFloat(defaultScale) * CGFloat(settings.petScale)))
+        return CGSize(width: side, height: side)
+    }
+
+    private func refreshPetVisualsAndPosition(animated: Bool) {
+        let size = currentPetDisplaySize()
+        let winInfo = windowTracker.activeWindowInfo(for: appObserver.currentContext.pid)
+        let placement = anchorCoordinator.computePlacement(petSize: size, settings: settings, windowInfo: winInfo)
+        petPanel.setSize(size, anchorOrigin: placement.origin)
+        if animated {
+            petPanel.move(to: placement.origin, animated: true)
+        }
+        stateMachine.setContext(appCategory: currentAppCategory, anchor: placement.mode)
+        refreshPetSprite()
+    }
+
+    private func refreshPetSprite() {
+        guard let pack = currentPet else { return }
+        let snap = stateMachine.resolve()
+        let resolved = packLoader.resolveState(snap.state, in: pack)
+        let badge = snap.badge ?? resolved.suggestedBadge
+        petPanel.canvasView.update(
+            resolved: resolved,
+            prefersSmooth: pack.manifest.prefersSmoothRendering,
+            badge: badge
+        )
+    }
+
+    private func showQuickPetBubble(_ text: String) {
+        bubblePanel.showBubble(
+            message: text,
+            task: nil,
+            nearPetFrame: petPanel.panel.frame,
+            theme: settings.themeMode,
+            autoDismissSeconds: 5.5
+        )
+    }
+
+    private func buildContextMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.addItem(withTitle: "快速记一条 (⌥ + Space)", action: #selector(menuQuickCapture), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "查看今日任务", action: #selector(menuTodayCard), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "打开完整工作台 & 宠物库", action: #selector(menuMainWindow), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+
+        let pinTitle = settings.isPinned ? "切换为智能伴随" : "钉住当前位置"
+        menu.addItem(withTitle: pinTitle, action: #selector(menuTogglePin), keyEquivalent: "").target = self
+
+        let isDND = settings.dndUntil.map { $0 > Date() } ?? false
+        menu.addItem(withTitle: isDND ? "关闭勿扰模式" : "开启 1 小时勿扰", action: #selector(menuToggleDND), keyEquivalent: "").target = self
+
+        let sizeMenu = NSMenu()
+        sizeMenu.addItem(withTitle: "小 (S)", action: #selector(menuSizeSmall), keyEquivalent: "").target = self
+        sizeMenu.addItem(withTitle: "中 (M)", action: #selector(menuSizeMedium), keyEquivalent: "").target = self
+        sizeMenu.addItem(withTitle: "大 (L)", action: #selector(menuSizeLarge), keyEquivalent: "").target = self
+        let sizeItem = NSMenuItem(title: "宠物大小", action: nil, keyEquivalent: "")
+        sizeItem.submenu = sizeMenu
+        menu.addItem(sizeItem)
+
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "退出 DeskPals", action: #selector(menuQuit), keyEquivalent: "q").target = self
+        return menu
+    }
+
+    @objc private func menuQuickCapture() { toggleQuickCapture() }
+    @objc private func menuTodayCard() { todayPopover.toggle(nearPetFrame: petPanel.panel.frame) }
+    @objc private func menuMainWindow() { openMainWindow(tab: .petLibrary) }
+    @objc private func menuTogglePin() { togglePinnedMode() }
+    @objc private func menuToggleDND() { executeSlashCommand("/dnd 1h") }
+    @objc private func menuSizeSmall() { setPetScale(0.75) }
+    @objc private func menuSizeMedium() { setPetScale(1.0) }
+    @objc private func menuSizeLarge() { setPetScale(1.4) }
+    @objc private func menuQuit() { NSApp.terminate(nil) }
+}
