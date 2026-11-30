@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 
 public enum PetPackError: Error, LocalizedError {
     case manifestNotFound(URL)
@@ -9,9 +10,9 @@ public enum PetPackError: Error, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .manifestNotFound(let url):
-            return "未找到 manifest.json：\(url.path)"
+            return "未找到 manifest.json 或 pet.json：\(url.path)"
         case .invalidManifest(let msg):
-            return "manifest.json 解析失败：\(msg)"
+            return "宠物包清单解析失败：\(msg)"
         case .missingRequiredState(let state):
             return "宠物包缺少核心必选动作：\(state)"
         case .missingSpriteSheet(let url):
@@ -25,10 +26,83 @@ public struct ResolvedSpriteState: Equatable, Sendable {
     public var resolvedState: PetAnimationState
     public var spec: PetSpriteStateSpec
     public var sheetURL: URL
+    public var atlasRow: Int?
     public var suggestedBadge: String?
+
+    public init(
+        requestedState: PetAnimationState,
+        resolvedState: PetAnimationState,
+        spec: PetSpriteStateSpec,
+        sheetURL: URL,
+        atlasRow: Int? = nil,
+        suggestedBadge: String? = nil
+    ) {
+        self.requestedState = requestedState
+        self.resolvedState = resolvedState
+        self.spec = spec
+        self.sheetURL = sheetURL
+        self.atlasRow = atlasRow
+        self.suggestedBadge = suggestedBadge
+    }
 }
 
-/// Discovers, validates, imports, and resolves `.petpack` bundles with fallback support.
+/// Official Petdex / Hermes / Codex Pets atlas layout helper.
+/// Grid: 8 columns × 9 rows (V1, 1536×1872) or 8 columns × 11 rows (V2, 1536×2288), cell 192×208.
+public enum PetdexAtlasLayout {
+    public static let columns = 8
+    public static let defaultCellWidth = 192
+    public static let defaultCellHeight = 208
+
+    public static func inferRowCount(width: Int, height: Int, manifestVersion: Int?) -> Int {
+        guard width > 0, height > 0 else {
+            return (manifestVersion ?? 1) >= 2 ? 11 : 9
+        }
+        let ratio = Double(height) / Double(width)
+        // V2 is 2288 / 1536 = 1.4896; V1 is 1872 / 1536 = 1.21875
+        if ratio > 1.35 {
+            return 11
+        }
+        return 9
+    }
+
+    /// Maps DeskPals animation states onto the 9 core Petdex sprite rows (0..8).
+    public static func rowAndFPS(for state: PetAnimationState) -> (row: Int, fps: Double, loop: Bool) {
+        switch state {
+        case .idle, .sitEdge, .peekSide:
+            return (0, 7.0, true)   // idle
+        case .walkRight, .walk:
+            return (1, 12.0, true)  // running-right
+        case .walkLeft:
+            return (2, 12.0, true)  // running-left
+        case .hover:
+            return (3, 8.0, true)   // waving
+        case .happy, .jump:
+            return (4, 10.0, false) // jumping
+        case .remind, .poke, .drag:
+            return (5, 10.0, state != .poke) // failed / alert / wiggle
+        case .sleep, .media:
+            return (6, 6.0, true)   // waiting
+        case .coding:
+            return (7, 9.0, true)   // running (active work)
+        case .writing, .browser:
+            return (8, 8.0, true)   // review
+        }
+    }
+
+    /// Computes clockwise 16-direction sector starting from North (+Y in AppKit coordinates).
+    /// Row 9 cols 0..7 = N, NNE, NE, ENE, E, ESE, SE, SSE
+    /// Row 10 cols 0..7 = S, SSW, SW, WSW, W, WNW, NW, NNW
+    public static func lookSector(dx: Double, dy: Double) -> (row: Int, col: Int, sector: Int) {
+        var rad = atan2(dx, dy)
+        if rad < 0 { rad += 2.0 * .pi }
+        let sector = Int((rad / (.pi / 8.0)).rounded()) % 16
+        let row = 9 + (sector / 8)
+        let col = sector % 8
+        return (row, col, sector)
+    }
+}
+
+/// Discovers, validates, imports, and resolves both `.petpack` and Hermes/Codex/Petdex (`pet.json`) packages.
 public final class PetPackLoader: @unchecked Sendable {
     public let userPetPacksDirectory: URL
     private let decoder = JSONDecoder()
@@ -45,45 +119,63 @@ public final class PetPackLoader: @unchecked Sendable {
         try? FileManager.default.createDirectory(at: self.userPetPacksDirectory, withIntermediateDirectories: true)
     }
 
-    /// Discovers built-in packs from Bundle.main/Contents/Resources/PetPacks (or dev fallback paths)
-    /// plus user-imported packs from Application Support.
-    public func loadAllPacks(additionalSearchDirectories: [URL] = []) -> [LoadedPetPack] {
-        var searchDirs: [(URL, Bool)] = []
+    public func loadAllPacks(
+        additionalSearchDirectories: [URL] = [],
+        scanSystemAgentDirectories: Bool = true
+    ) -> [LoadedPetPack] {
+        var searchDirs: [(URL, Bool, String)] = []
 
-        if let resURL = Bundle.main.resourceURL {
-            searchDirs.append((resURL.appendingPathComponent("PetPacks", isDirectory: true), true))
+        // 1. Installed Petdex / DeskPals user packs (highest priority so installed V2 packs win)
+        searchDirs.append((userPetPacksDirectory, false, "已安装"))
+
+        // 2. Local Hermes / Codex / Petdex agent directories
+        if scanSystemAgentDirectories {
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            searchDirs.append((home.appendingPathComponent(".hermes/pets", isDirectory: true), false, "Hermes"))
+            searchDirs.append((home.appendingPathComponent(".codex/pets", isDirectory: true), false, "Codex"))
+            searchDirs.append((home.appendingPathComponent(".petdex/pets", isDirectory: true), false, "Petdex"))
         }
+
+        // 3. Explicit / Built-in directories
         for dir in additionalSearchDirectories {
-            searchDirs.append((dir, true))
+            searchDirs.append((dir, true, "内置"))
         }
-
-        // Dev fallback when running via `swift run` or `swift test`
+        if let resURL = Bundle.main.resourceURL {
+            searchDirs.append((resURL.appendingPathComponent("PetPacks", isDirectory: true), true, "内置"))
+        }
         let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-        searchDirs.append((cwd.appendingPathComponent("Resources/PetPacks", isDirectory: true), true))
-
-        searchDirs.append((userPetPacksDirectory, false))
+        searchDirs.append((cwd.appendingPathComponent("Resources/PetPacks", isDirectory: true), true, "内置"))
 
         var seenIds = Set<String>()
         var packs: [LoadedPetPack] = []
 
-        for (dir, isBuiltIn) in searchDirs {
+        for (dir, isBuiltIn, sourceLabel) in searchDirs {
             guard let children = try? FileManager.default.contentsOfDirectory(
                 at: dir,
-                includingPropertiesForKeys: nil,
+                includingPropertiesForKeys: [.isDirectoryKey],
                 options: [.skipsHiddenFiles]
             ) else { continue }
 
-            for item in children where item.pathExtension == "petpack" {
-                if let loaded = try? loadPack(at: item, isBuiltIn: isBuiltIn), !seenIds.contains(loaded.id) {
+            for item in children {
+                let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                guard isDir else { continue }
+                if let loaded = try? loadPack(at: item, isBuiltIn: isBuiltIn, sourceLabel: sourceLabel),
+                   !seenIds.contains(loaded.id) {
                     seenIds.insert(loaded.id)
                     packs.append(loaded)
                 }
             }
         }
 
-        // Keep preferred order for built-ins
-        let preferredOrder = ["lulu-capybara", "roubao", "zhizhi", "cache-capy"]
+        // Sort: V2/Petdex true animated packs & preferred characters near the top
+        let preferredOrder = [
+            "lulu-capybara-2", "roubao", "pet-package-zhizhi3-0", "cache-capy", "nukey",
+            "lulu-capybara", "zhizhi"
+        ]
         return packs.sorted { lhs, rhs in
+            if lhs.format.isPetdexAtlas != rhs.format.isPetdexAtlas {
+                return lhs.format.isPetdexAtlas && !rhs.format.isPetdexAtlas
+            }
             let li = preferredOrder.firstIndex(of: lhs.id) ?? Int.max
             let ri = preferredOrder.firstIndex(of: rhs.id) ?? Int.max
             if li != ri { return li < ri }
@@ -91,11 +183,21 @@ public final class PetPackLoader: @unchecked Sendable {
         }
     }
 
-    public func loadPack(at directoryURL: URL, isBuiltIn: Bool = false) throws -> LoadedPetPack {
-        let manifestURL = directoryURL.appendingPathComponent("manifest.json")
-        guard FileManager.default.fileExists(atPath: manifestURL.path) else {
-            throw PetPackError.manifestNotFound(manifestURL)
+    public func loadPack(at directoryURL: URL, isBuiltIn: Bool = false, sourceLabel: String = "已安装") throws -> LoadedPetPack {
+        let petJsonURL = directoryURL.appendingPathComponent("pet.json")
+        if FileManager.default.fileExists(atPath: petJsonURL.path) {
+            return try loadPetdexPack(at: directoryURL, petJsonURL: petJsonURL, isBuiltIn: isBuiltIn, sourceLabel: sourceLabel)
         }
+
+        let manifestURL = directoryURL.appendingPathComponent("manifest.json")
+        if FileManager.default.fileExists(atPath: manifestURL.path) {
+            return try loadDeskPalsPack(at: directoryURL, manifestURL: manifestURL, isBuiltIn: isBuiltIn, sourceLabel: sourceLabel)
+        }
+
+        throw PetPackError.manifestNotFound(directoryURL)
+    }
+
+    private func loadDeskPalsPack(at directoryURL: URL, manifestURL: URL, isBuiltIn: Bool, sourceLabel: String) throws -> LoadedPetPack {
         let data = try Data(contentsOf: manifestURL)
         let manifest: PetPackManifest
         do {
@@ -104,7 +206,6 @@ public final class PetPackLoader: @unchecked Sendable {
             throw PetPackError.invalidManifest(error.localizedDescription)
         }
 
-        // Minimum required states: idle, drag, happy, remind
         for required in [PetAnimationState.idle, .drag, .happy, .remind] {
             guard let spec = manifest.states[required.rawValue] else {
                 throw PetPackError.missingRequiredState(required.rawValue)
@@ -116,21 +217,129 @@ public final class PetPackLoader: @unchecked Sendable {
         }
 
         let previewURL = directoryURL.appendingPathComponent("preview.png")
-        return LoadedPetPack(manifest: manifest, rootURL: directoryURL, previewURL: previewURL, isBuiltIn: isBuiltIn)
+        return LoadedPetPack(
+            manifest: manifest,
+            rootURL: directoryURL,
+            previewURL: previewURL,
+            isBuiltIn: isBuiltIn,
+            format: .deskPalsMultiSheet,
+            sourceLabel: sourceLabel,
+            atlasURL: nil
+        )
+    }
+
+    private func loadPetdexPack(at directoryURL: URL, petJsonURL: URL, isBuiltIn: Bool, sourceLabel: String) throws -> LoadedPetPack {
+        let data = try Data(contentsOf: petJsonURL)
+        let petJSON: PetdexPetJSON
+        do {
+            petJSON = try decoder.decode(PetdexPetJSON.self, from: data)
+        } catch {
+            throw PetPackError.invalidManifest(error.localizedDescription)
+        }
+
+        let sheetURL = try resolvePetdexSpritesheetURL(in: directoryURL, preferredPath: petJSON.spritesheetPath)
+        let dims = Self.readImagePixelDimensions(at: sheetURL)
+        let rows = PetdexAtlasLayout.inferRowCount(
+            width: dims?.width ?? 1536,
+            height: dims?.height ?? ((petJSON.spriteVersionNumber ?? 1) >= 2 ? 2288 : 1872),
+            manifestVersion: petJSON.spriteVersionNumber
+        )
+        let cols = PetdexAtlasLayout.columns
+        let cellW = max(1, (dims?.width ?? (cols * PetdexAtlasLayout.defaultCellWidth)) / cols)
+        let cellH = max(1, (dims?.height ?? (rows * PetdexAtlasLayout.defaultCellHeight)) / rows)
+        let supportsLook = rows >= 11
+
+        let manifest = PetPackManifest(
+            schemaVersion: rows >= 11 ? 2 : 1,
+            id: petJSON.id,
+            name: petJSON.displayName,
+            author: sourceLabel,
+            version: rows >= 11 ? "V2" : "V1",
+            description: petJSON.description ?? "\(sourceLabel) 逐帧动态宠物（\(rows) 组动作\(supportsLook ? " + 16 方向鼠标追视" : "")）",
+            renderMode: "smooth",
+            frameSize: PetFrameSize(width: cellW, height: cellH),
+            defaultScale: 112.0 / Double(max(cellW, cellH)),
+            anchor: PetAnchorConfig(),
+            states: [:]
+        )
+
+        let previewCandidate = directoryURL.appendingPathComponent("preview.png")
+        let previewURL = FileManager.default.fileExists(atPath: previewCandidate.path) ? previewCandidate : sheetURL
+
+        return LoadedPetPack(
+            manifest: manifest,
+            rootURL: directoryURL,
+            previewURL: previewURL,
+            isBuiltIn: isBuiltIn,
+            format: .petdexAtlas(
+                columns: cols,
+                rows: rows,
+                cellWidth: cellW,
+                cellHeight: cellH,
+                supports16DirLook: supportsLook
+            ),
+            sourceLabel: sourceLabel,
+            atlasURL: sheetURL
+        )
+    }
+
+    private func resolvePetdexSpritesheetURL(in directoryURL: URL, preferredPath: String?) throws -> URL {
+        var candidates: [String] = []
+        if let preferredPath, !preferredPath.isEmpty {
+            candidates.append(preferredPath)
+        }
+        candidates.append(contentsOf: ["spritesheet.webp", "spritesheet.png", "sprite.webp", "sprite.png", "sprite-v2.webp"])
+        for rel in candidates {
+            let url = directoryURL.appendingPathComponent(rel)
+            if FileManager.default.fileExists(atPath: url.path) {
+                return url
+            }
+        }
+        throw PetPackError.missingSpriteSheet(directoryURL.appendingPathComponent(preferredPath ?? "spritesheet.webp"))
+    }
+
+    public static func readImagePixelDimensions(at url: URL) -> (width: Int, height: Int)? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let w = props[kCGImagePropertyPixelWidth] as? Int,
+              let h = props[kCGImagePropertyPixelHeight] as? Int else {
+            return nil
+        }
+        return (w, h)
     }
 
     public func importPack(from sourceURL: URL) throws -> LoadedPetPack {
-        let validated = try loadPack(at: sourceURL, isBuiltIn: false)
-        let destURL = userPetPacksDirectory.appendingPathComponent("\(validated.id).petpack", isDirectory: true)
+        let validated = try loadPack(at: sourceURL, isBuiltIn: false, sourceLabel: "已安装")
+        let ext = validated.format.isPetdexAtlas ? "" : ".petpack"
+        let folderName = validated.id.hasSuffix(".petpack") || ext.isEmpty ? validated.id : "\(validated.id)\(ext)"
+        let destURL = userPetPacksDirectory.appendingPathComponent(folderName, isDirectory: true)
         if FileManager.default.fileExists(atPath: destURL.path) {
             try FileManager.default.removeItem(at: destURL)
         }
         try FileManager.default.copyItem(at: sourceURL, to: destURL)
-        return try loadPack(at: destURL, isBuiltIn: false)
+        return try loadPack(at: destURL, isBuiltIn: false, sourceLabel: "已安装")
     }
 
-    /// Resolves any PetAnimationState using the Fallback Matrix defined in DESIGN.md.
+    /// Resolves any PetAnimationState for both Petdex Atlas and legacy multi-sheet `.petpack`.
     public func resolveState(_ state: PetAnimationState, in pack: LoadedPetPack) -> ResolvedSpriteState {
+        if case .petdexAtlas = pack.format, let atlasURL = pack.atlasURL {
+            let mapping = PetdexAtlasLayout.rowAndFPS(for: state)
+            let spec = PetSpriteStateSpec(
+                sheet: atlasURL.lastPathComponent,
+                frames: PetdexAtlasLayout.columns,
+                fps: mapping.fps,
+                loop: mapping.loop
+            )
+            return ResolvedSpriteState(
+                requestedState: state,
+                resolvedState: state,
+                spec: spec,
+                sheetURL: atlasURL,
+                atlasRow: mapping.row,
+                suggestedBadge: defaultBadge(for: state)
+            )
+        }
+
         if let spec = pack.manifest.states[state.rawValue] {
             let url = pack.rootURL.appendingPathComponent(spec.sheet)
             if FileManager.default.fileExists(atPath: url.path) {
@@ -139,12 +348,13 @@ public final class PetPackLoader: @unchecked Sendable {
                     resolvedState: state,
                     spec: spec,
                     sheetURL: url,
+                    atlasRow: nil,
                     suggestedBadge: defaultBadge(for: state)
                 )
             }
         }
 
-        // Fallback Matrix
+        // Legacy `.petpack` Fallback Matrix
         let candidates: [(PetAnimationState, String?)]
         switch state {
         case .coding, .writing:
@@ -153,12 +363,12 @@ public final class PetPackLoader: @unchecked Sendable {
             candidates = [(.hover, "✨"), (.idle, nil)]
         case .media, .sleep:
             candidates = [(.sleep, "💤"), (.idle, "💤")]
-        case .sitEdge, .peekSide, .walk:
-            candidates = [(.idle, nil)]
+        case .sitEdge, .peekSide, .walk, .walkLeft, .walkRight:
+            candidates = [(.walk, nil), (.idle, nil)]
+        case .jump, .happy:
+            candidates = [(.happy, "🎉"), (.idle, "❤️")]
         case .poke:
             candidates = [(.happy, "❗"), (.idle, "❗")]
-        case .happy:
-            candidates = [(.happy, "🎉"), (.idle, "❤️")]
         case .drag, .remind, .idle:
             candidates = [(.idle, nil)]
         }
@@ -172,6 +382,7 @@ public final class PetPackLoader: @unchecked Sendable {
                         resolvedState: candidate,
                         spec: spec,
                         sheetURL: url,
+                        atlasRow: nil,
                         suggestedBadge: badge
                     )
                 }
@@ -184,6 +395,7 @@ public final class PetPackLoader: @unchecked Sendable {
             resolvedState: .idle,
             spec: idleSpec,
             sheetURL: pack.rootURL.appendingPathComponent(idleSpec.sheet),
+            atlasRow: nil,
             suggestedBadge: nil
         )
     }

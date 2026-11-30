@@ -16,6 +16,7 @@ public struct PetStateSnapshot: Equatable, Sendable {
 /// 1) Urgent reminder / hard alert
 /// 2) Physical drag
 /// 3) Instant mouse / celebration / one-shot interaction
+/// 3.5) Locomotion (autonomous walkLeft / walkRight / jump)
 /// 4) Focus timer accompaniment
 /// 5) Task overload / DND / sleep
 /// 6) Foreground App & Spatial anchor context -> Idle
@@ -25,6 +26,7 @@ public final class PetStateMachine: @unchecked Sendable {
     public private(set) var isDragging: Bool = false
     public private(set) var isHovering: Bool = false
     public private(set) var isRubbing: Bool = false
+    public private(set) var locomotionState: PetAnimationState?
     public private(set) var isFocusing: Bool = false
     public private(set) var isOverloaded: Bool = false
     public private(set) var isDND: Bool = false
@@ -60,6 +62,15 @@ public final class PetStateMachine: @unchecked Sendable {
         isRubbing = rubbing
     }
 
+    public func setLocomotionState(_ state: PetAnimationState?) {
+        switch state {
+        case .walkLeft, .walkRight, .jump, .walk:
+            locomotionState = state
+        default:
+            locomotionState = nil
+        }
+    }
+
     public func setUrgentReminding(_ active: Bool) {
         isUrgentReminding = active
     }
@@ -90,7 +101,6 @@ public final class PetStateMachine: @unchecked Sendable {
             return PetStateSnapshot(state: previewOverrideState, badge: nil, priorityTier: 0)
         }
 
-        // Expire one-shot animation if elapsed
         if let exp = oneShotExpiresAt, now >= exp {
             oneShotState = nil
             oneShotBadge = nil
@@ -119,6 +129,11 @@ public final class PetStateMachine: @unchecked Sendable {
         }
         if isHovering {
             return PetStateSnapshot(state: .hover, badge: nil, priorityTier: 3)
+        }
+
+        // Tier 3.5: Autonomous locomotion (walkLeft / walkRight / jump)
+        if let locomotionState, !isDND, appContext != .meeting {
+            return PetStateSnapshot(state: locomotionState, badge: nil, priorityTier: 3)
         }
 
         // Tier 4: Focus timer accompaniment

@@ -425,6 +425,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var hotkeyKeyCode: UInt32
     public var hotkeyModifiers: UInt32
     public var unlockedMilestoneBadges: [String]
+    public var autonomousRoamingEnabled: Bool
+    public var gaze16DirectionEnabled: Bool
 
     public init(
         selectedPetId: String = "lulu-capybara",
@@ -450,7 +452,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         openCodeAPIStyle: OpenCodeAPIStyle = .openAICompatible,
         hotkeyKeyCode: UInt32 = 49, // Space
         hotkeyModifiers: UInt32 = 2048, // optionKey (0x0800)
-        unlockedMilestoneBadges: [String] = []
+        unlockedMilestoneBadges: [String] = [],
+        autonomousRoamingEnabled: Bool = true,
+        gaze16DirectionEnabled: Bool = true
     ) {
         self.selectedPetId = selectedPetId
         self.petScale = petScale
@@ -476,6 +480,39 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.hotkeyKeyCode = hotkeyKeyCode
         self.hotkeyModifiers = hotkeyModifiers
         self.unlockedMilestoneBadges = unlockedMilestoneBadges
+        self.autonomousRoamingEnabled = autonomousRoamingEnabled
+        self.gaze16DirectionEnabled = gaze16DirectionEnabled
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = AppSettings()
+        self.selectedPetId = try c.decodeIfPresent(String.self, forKey: .selectedPetId) ?? d.selectedPetId
+        self.petScale = try c.decodeIfPresent(Double.self, forKey: .petScale) ?? d.petScale
+        self.isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? d.isPinned
+        self.pinnedScreenId = try c.decodeIfPresent(String.self, forKey: .pinnedScreenId)
+        self.pinnedNormalizedX = try c.decodeIfPresent(Double.self, forKey: .pinnedNormalizedX) ?? d.pinnedNormalizedX
+        self.pinnedNormalizedY = try c.decodeIfPresent(Double.self, forKey: .pinnedNormalizedY) ?? d.pinnedNormalizedY
+        self.themeMode = try c.decodeIfPresent(ThemeMode.self, forKey: .themeMode) ?? d.themeMode
+        self.doubleClickAction = try c.decodeIfPresent(DoubleClickAction.self, forKey: .doubleClickAction) ?? d.doubleClickAction
+        self.hoverSummaryEnabled = try c.decodeIfPresent(Bool.self, forKey: .hoverSummaryEnabled) ?? d.hoverSummaryEnabled
+        self.dndUntil = try c.decodeIfPresent(Date.self, forKey: .dndUntil)
+        self.morningBriefHour = try c.decodeIfPresent(Int.self, forKey: .morningBriefHour) ?? d.morningBriefHour
+        self.morningBriefMinute = try c.decodeIfPresent(Int.self, forKey: .morningBriefMinute) ?? d.morningBriefMinute
+        self.afternoonNudgeHour = try c.decodeIfPresent(Int.self, forKey: .afternoonNudgeHour) ?? d.afternoonNudgeHour
+        self.afternoonNudgeMinute = try c.decodeIfPresent(Int.self, forKey: .afternoonNudgeMinute) ?? d.afternoonNudgeMinute
+        self.eveningReviewHour = try c.decodeIfPresent(Int.self, forKey: .eveningReviewHour) ?? d.eveningReviewHour
+        self.eveningReviewMinute = try c.decodeIfPresent(Int.self, forKey: .eveningReviewMinute) ?? d.eveningReviewMinute
+        self.maxNudgeDelayMinutes = try c.decodeIfPresent(Int.self, forKey: .maxNudgeDelayMinutes) ?? d.maxNudgeDelayMinutes
+        self.openCodeBaseURL = try c.decodeIfPresent(String.self, forKey: .openCodeBaseURL) ?? d.openCodeBaseURL
+        self.openCodeFastModel = try c.decodeIfPresent(String.self, forKey: .openCodeFastModel) ?? d.openCodeFastModel
+        self.openCodeReviewModel = try c.decodeIfPresent(String.self, forKey: .openCodeReviewModel) ?? d.openCodeReviewModel
+        self.openCodeAPIStyle = try c.decodeIfPresent(OpenCodeAPIStyle.self, forKey: .openCodeAPIStyle) ?? d.openCodeAPIStyle
+        self.hotkeyKeyCode = try c.decodeIfPresent(UInt32.self, forKey: .hotkeyKeyCode) ?? d.hotkeyKeyCode
+        self.hotkeyModifiers = try c.decodeIfPresent(UInt32.self, forKey: .hotkeyModifiers) ?? d.hotkeyModifiers
+        self.unlockedMilestoneBadges = try c.decodeIfPresent([String].self, forKey: .unlockedMilestoneBadges) ?? d.unlockedMilestoneBadges
+        self.autonomousRoamingEnabled = try c.decodeIfPresent(Bool.self, forKey: .autonomousRoamingEnabled) ?? d.autonomousRoamingEnabled
+        self.gaze16DirectionEnabled = try c.decodeIfPresent(Bool.self, forKey: .gaze16DirectionEnabled) ?? d.gaze16DirectionEnabled
     }
 }
 
@@ -485,6 +522,9 @@ public enum PetAnimationState: String, Codable, CaseIterable, Sendable {
     case idle
     case hover
     case walk
+    case walkLeft = "walk_left"
+    case walkRight = "walk_right"
+    case jump
     case coding
     case writing
     case browser
@@ -499,7 +539,7 @@ public enum PetAnimationState: String, Codable, CaseIterable, Sendable {
 
     public var isOneShotByDefault: Bool {
         switch self {
-        case .happy, .poke: return true
+        case .happy, .poke, .jump: return true
         default: return false
         }
     }
@@ -509,6 +549,9 @@ public enum PetAnimationState: String, Codable, CaseIterable, Sendable {
         case .idle: return "待机"
         case .hover: return "打招呼"
         case .walk: return "散步"
+        case .walkLeft: return "向左跑"
+        case .walkRight: return "向右跑"
+        case .jump: return "跳跃"
         case .coding: return "陪写代码"
         case .writing: return "陪写文档"
         case .browser: return "浏览网页"
@@ -622,17 +665,106 @@ public struct PetPackManifest: Codable, Equatable, Sendable {
     }
 }
 
+public enum PetPackageFormat: Equatable, Sendable {
+    case deskPalsMultiSheet
+    case petdexAtlas(columns: Int, rows: Int, cellWidth: Int, cellHeight: Int, supports16DirLook: Bool)
+
+    public var isPetdexAtlas: Bool {
+        if case .petdexAtlas = self { return true }
+        return false
+    }
+
+    public var supports16DirLook: Bool {
+        if case .petdexAtlas(_, _, _, _, let supports) = self { return supports }
+        return false
+    }
+}
+
+public struct PetdexPetJSON: Codable, Equatable, Sendable {
+    public var id: String
+    public var displayName: String
+    public var description: String?
+    public var spriteVersionNumber: Int?
+    public var spritesheetPath: String?
+
+    public init(
+        id: String,
+        displayName: String,
+        description: String? = nil,
+        spriteVersionNumber: Int? = 1,
+        spritesheetPath: String? = "spritesheet.webp"
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.description = description
+        self.spriteVersionNumber = spriteVersionNumber
+        self.spritesheetPath = spritesheetPath
+    }
+}
+
+public struct PetdexCatalogEntry: Codable, Identifiable, Equatable, Sendable {
+    public var id: String { slug }
+    public var slug: String
+    public var displayName: String
+    public var kind: String?
+    public var submittedBy: String?
+    public var spritesheetUrl: String
+    public var petJsonUrl: String?
+    public var zipUrl: String?
+    public var spriteVersionNumber: Int?
+
+    public init(
+        slug: String,
+        displayName: String,
+        kind: String? = nil,
+        submittedBy: String? = nil,
+        spritesheetUrl: String,
+        petJsonUrl: String? = nil,
+        zipUrl: String? = nil,
+        spriteVersionNumber: Int? = 1
+    ) {
+        self.slug = slug
+        self.displayName = displayName
+        self.kind = kind
+        self.submittedBy = submittedBy
+        self.spritesheetUrl = spritesheetUrl
+        self.petJsonUrl = petJsonUrl
+        self.zipUrl = zipUrl
+        self.spriteVersionNumber = spriteVersionNumber
+    }
+}
+
+public struct PetdexCatalogResponse: Codable, Sendable {
+    public var generatedAt: String?
+    public var total: Int
+    public var pets: [PetdexCatalogEntry]
+}
+
 public struct LoadedPetPack: Identifiable, Equatable, Sendable {
     public var id: String { manifest.id }
     public var manifest: PetPackManifest
     public var rootURL: URL
     public var previewURL: URL
     public var isBuiltIn: Bool
+    public var format: PetPackageFormat
+    public var sourceLabel: String
+    public var atlasURL: URL?
 
-    public init(manifest: PetPackManifest, rootURL: URL, previewURL: URL, isBuiltIn: Bool) {
+    public init(
+        manifest: PetPackManifest,
+        rootURL: URL,
+        previewURL: URL,
+        isBuiltIn: Bool,
+        format: PetPackageFormat = .deskPalsMultiSheet,
+        sourceLabel: String = "内置",
+        atlasURL: URL? = nil
+    ) {
         self.manifest = manifest
         self.rootURL = rootURL
         self.previewURL = previewURL
         self.isBuiltIn = isBuiltIn
+        self.format = format
+        self.sourceLabel = sourceLabel
+        self.atlasURL = atlasURL
     }
 }

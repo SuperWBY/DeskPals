@@ -27,7 +27,11 @@ struct DeskPalsSelfTest {
             ("testPetStateMachinePriorityArbitration", testPetStateMachinePriorityArbitration),
             ("testSmartNudgeGateDecisions", testSmartNudgeGateDecisions),
             ("testOpenCodeGoJSONDecoderHandlesFencedOutput", testOpenCodeGoJSONDecoderHandlesFencedOutput),
-            ("testExportServiceJSONAndMarkdown", testExportServiceJSONAndMarkdown)
+            ("testExportServiceJSONAndMarkdown", testExportServiceJSONAndMarkdown),
+            ("testPetdexV216DirectionCompass", testPetdexV216DirectionCompass),
+            ("testPetdexAtlasVersionInference", testPetdexAtlasVersionInference),
+            ("testPetdexLocalHermesDiscovery", testPetdexLocalHermesDiscovery),
+            ("testPetdexCatalogDecodingAndSettingsBackCompat", testPetdexCatalogDecodingAndSettingsBackCompat)
         ]
 
         var passed = 0
@@ -188,5 +192,84 @@ struct DeskPalsSelfTest {
         let mdText = try String(contentsOf: mdURL, encoding: .utf8)
         try assertTrue(mdText.contains("测试导出任务"), "markdown contains task")
         try assertTrue(FileManager.default.fileExists(atPath: jsonURL.path), "json exists")
+    }
+
+    static func testPetdexV216DirectionCompass() throws {
+        // Clockwise from North (+Y in AppKit)
+        let n = PetdexAtlasLayout.lookSector(dx: 0, dy: 100)
+        try assertEqual(n.row, 9, "north row")
+        try assertEqual(n.col, 0, "north col")
+
+        let ne = PetdexAtlasLayout.lookSector(dx: 100, dy: 100)
+        try assertEqual(ne.row, 9, "ne row")
+        try assertEqual(ne.col, 2, "ne col")
+
+        let e = PetdexAtlasLayout.lookSector(dx: 100, dy: 0)
+        try assertEqual(e.row, 9, "east row")
+        try assertEqual(e.col, 4, "east col")
+
+        let s = PetdexAtlasLayout.lookSector(dx: 0, dy: -100)
+        try assertEqual(s.row, 10, "south row")
+        try assertEqual(s.col, 0, "south col")
+
+        let w = PetdexAtlasLayout.lookSector(dx: -100, dy: 0)
+        try assertEqual(w.row, 10, "west row")
+        try assertEqual(w.col, 4, "west col")
+    }
+
+    static func testPetdexAtlasVersionInference() throws {
+        try assertEqual(PetdexAtlasLayout.inferRowCount(width: 1536, height: 1872, manifestVersion: 1), 9, "v1 rows")
+        // Even if manifestVersion says 1, a 1536x2288 spritesheet is V2 (11 rows)
+        try assertEqual(PetdexAtlasLayout.inferRowCount(width: 1536, height: 2288, manifestVersion: 1), 11, "v2 rows override")
+    }
+
+    static func testPetdexLocalHermesDiscovery() throws {
+        let hermesNukey = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".hermes/pets/nukey")
+        guard FileManager.default.fileExists(atPath: hermesNukey.path) else {
+            print("  (skipped local ~/.hermes/pets/nukey check: directory not present)")
+            return
+        }
+        let tempUserDir = FileManager.default.temporaryDirectory.appendingPathComponent("userpacks-hermes-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempUserDir) }
+
+        let loader = PetPackLoader(userPetPacksDirectory: tempUserDir)
+        let packs = loader.loadAllPacks(additionalSearchDirectories: [], scanSystemAgentDirectories: true)
+        guard let nukey = packs.first(where: { $0.id == "nukey" }) else {
+            throw TestFailure(description: "Expected ~/.hermes/pets/nukey to be discovered")
+        }
+        try assertEqual(nukey.sourceLabel, "Hermes", "nukey sourceLabel")
+        try assertTrue(nukey.format.supports16DirLook, "nukey supports 16-dir look")
+        try assertEqual(nukey.manifest.frameSize.width, 192, "nukey cell width")
+        try assertEqual(nukey.manifest.frameSize.height, 208, "nukey cell height")
+    }
+
+    static func testPetdexCatalogDecodingAndSettingsBackCompat() throws {
+        let json = """
+        {
+          "generatedAt": "2026-11-30T05:28:19.898Z",
+          "total": 1,
+          "pets": [
+            {
+              "slug": "lulu-capybara-2",
+              "displayName": "噜噜",
+              "kind": "creature",
+              "submittedBy": "gitcjp",
+              "spritesheetUrl": "https://assets.petdex.dev/pets/lulu-capybara-9f9107636ecc/sprite.webp",
+              "spriteVersionNumber": 1
+            }
+          ]
+        }
+        """
+        let resp = try JSONDecoder().decode(PetdexCatalogResponse.self, from: Data(json.utf8))
+        try assertEqual(resp.total, 1, "catalog total")
+        try assertEqual(resp.pets.first?.slug, "lulu-capybara-2", "catalog slug")
+
+        // Old settings JSON missing autonomousRoamingEnabled and gaze16DirectionEnabled
+        let legacySettingsJSON = """
+        {"selectedPetId":"lulu-capybara","petScale":1.0,"isPinned":false,"pinnedNormalizedX":0.8,"pinnedNormalizedY":0.2,"themeMode":"warmPaper","doubleClickAction":"petHead","hoverSummaryEnabled":true,"morningBriefHour":9,"morningBriefMinute":30,"afternoonNudgeHour":14,"afternoonNudgeMinute":30,"eveningReviewHour":21,"eveningReviewMinute":0,"maxNudgeDelayMinutes":10,"openCodeBaseURL":"https://opencode.ai/zen/v1","openCodeFastModel":"glm-5","openCodeReviewModel":"kimi-k2.5","openCodeAPIStyle":"openAICompatible","hotkeyKeyCode":49,"hotkeyModifiers":2048,"unlockedMilestoneBadges":[]}
+        """
+        let decodedSettings = try JSONDecoder().decode(AppSettings.self, from: Data(legacySettingsJSON.utf8))
+        try assertTrue(decodedSettings.autonomousRoamingEnabled, "default roam true on backcompat")
+        try assertTrue(decodedSettings.gaze16DirectionEnabled, "default gaze16 true on backcompat")
     }
 }

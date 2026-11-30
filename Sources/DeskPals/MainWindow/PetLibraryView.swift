@@ -2,9 +2,16 @@ import AppKit
 import DeskPalsCore
 import SwiftUI
 
+private enum PetLibrarySubTab: String, CaseIterable {
+    case installed = "已安装宠物"
+    case petdexOnline = "Petdex 在线库 (5,340+)"
+}
+
 struct PetLibraryView: View {
     @ObservedObject var coordinator: AppCoordinator
+    @State private var subTab: PetLibrarySubTab = .installed
     @State private var searchQuery: String = ""
+    @State private var onlineQuery: String = ""
     @State private var customPersonaPrompt: String = ""
     @State private var importError: String?
 
@@ -19,105 +26,50 @@ struct PetLibraryView: View {
             $0.manifest.name.lowercased().contains(q)
                 || $0.manifest.id.lowercased().contains(q)
                 || $0.manifest.description.lowercased().contains(q)
+                || $0.sourceLabel.lowercased().contains(q)
         }
+    }
+
+    private var onlineMatches: [PetdexCatalogEntry] {
+        coordinator.searchPetdexCatalog(query: onlineQuery)
+    }
+
+    private var installedIds: Set<String> {
+        Set(coordinator.petPacks.map(\.id))
     }
 
     private let actionButtons: [(PetAnimationState, String)] = [
         (.idle, "待机"),
-        (.hover, "打招呼"),
-        (.coding, "敲代码"),
-        (.drag, "被拎起"),
-        (.happy, "开心"),
-        (.remind, "提醒"),
+        (.walkRight, "向右跑"),
+        (.walkLeft, "向左跑"),
+        (.hover, "挥手"),
+        (.jump, "跳跃"),
+        (.coding, "忙干活"),
+        (.writing, "思考"),
         (.sleep, "打盹"),
-        (.poke, "被戳")
+        (.remind, "提醒/慌")
     ]
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                // Search Bar + Import Button (matching reference screenshots)
-                HStack(spacing: 10) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "magnifyingglass")
-                            .foregroundColor(palette.secondaryText)
-                        TextField("搜索宠物...", text: $searchQuery)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 13.5))
-                            .foregroundColor(palette.primaryText)
+            VStack(alignment: .leading, spacing: 16) {
+                // Sub-tab switcher
+                Picker("", selection: $subTab) {
+                    ForEach(PetLibrarySubTab.allCases, id: \.self) { t in
+                        Text(t.rawValue).tag(t)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(palette.cardBackground))
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.border, lineWidth: 1))
-
-                    Button("导入 .petpack") {
-                        importPetPack()
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: subTab) { _, newValue in
+                    if newValue == .petdexOnline {
+                        Task { await coordinator.loadPetdexCatalog() }
                     }
-                    .buttonStyle(.bordered)
                 }
 
-                if let err = importError {
-                    Text(err)
-                        .font(.system(size: 12))
-                        .foregroundColor(.red)
-                }
-
-                // 2-Column Pet Grid inspired by user's reference UI
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-                    ForEach(filteredPacks) { pack in
-                        let isSelected = pack.id == coordinator.settings.selectedPetId
-                        Button {
-                            coordinator.selectPet(id: pack.id)
-                        } label: {
-                            HStack(spacing: 12) {
-                                Group {
-                                    if let img = NSImage(contentsOf: pack.previewURL) {
-                                        Image(nsImage: img)
-                                            .resizable()
-                                            .interpolation(pack.manifest.prefersSmoothRendering ? .high : .none)
-                                            .aspectRatio(contentMode: .fit)
-                                    } else {
-                                        Image(systemName: "pawprint")
-                                    }
-                                }
-                                .frame(width: 58, height: 58)
-                                .padding(4)
-                                .background(RoundedRectangle(cornerRadius: 10).fill(Color(red: 0.84, green: 0.82, blue: 0.78).opacity(0.55)))
-
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack(spacing: 6) {
-                                        Text(pack.manifest.name)
-                                            .font(.system(size: 14, weight: .semibold))
-                                            .foregroundColor(palette.primaryText)
-                                        if isSelected {
-                                            Text("使用中")
-                                                .font(.system(size: 10, weight: .semibold))
-                                                .foregroundColor(palette.accent)
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 2)
-                                                .background(Capsule().fill(palette.accent.opacity(0.14)))
-                                        }
-                                    }
-                                    Text(pack.id)
-                                        .font(.system(size: 11.5, design: .monospaced))
-                                        .foregroundColor(palette.secondaryText)
-                                    Text(pack.manifest.description)
-                                        .font(.system(size: 11))
-                                        .foregroundColor(palette.secondaryText)
-                                        .lineLimit(2)
-                                }
-                                Spacer()
-                            }
-                            .padding(10)
-                            .background(RoundedRectangle(cornerRadius: 12).fill(isSelected ? palette.selectedFill : palette.cardBackground))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12)
-                                    .stroke(isSelected ? palette.accent : palette.border, lineWidth: isSelected ? 1.4 : 0.8)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
+                if subTab == .installed {
+                    installedTabView
+                } else {
+                    petdexOnlineTabView
                 }
 
                 // Live Action Tester & Size Control
@@ -126,20 +78,22 @@ struct PetLibraryView: View {
                         .font(.system(size: 13.5, weight: .bold))
                         .foregroundColor(palette.primaryText)
 
-                    HStack(spacing: 6) {
-                        ForEach(actionButtons, id: \.0) { state, title in
-                            Button(title) {
-                                coordinator.previewPetAction(state)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(actionButtons, id: \.0) { state, title in
+                                Button(title) {
+                                    coordinator.previewPetAction(state)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
                             }
-                            .buttonStyle(.bordered)
+                            Button("恢复自动") {
+                                coordinator.previewPetAction(nil)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(palette.accent)
                             .controlSize(.small)
                         }
-                        Button("恢复自动") {
-                            coordinator.previewPetAction(nil)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(palette.accent)
-                        .controlSize(.small)
                     }
 
                     HStack(spacing: 12) {
@@ -192,7 +146,7 @@ struct PetLibraryView: View {
 
                     TextEditor(text: $customPersonaPrompt)
                         .font(.system(size: 12))
-                        .frame(height: 68)
+                        .frame(height: 64)
                         .padding(4)
                         .background(RoundedRectangle(cornerRadius: 8).fill(palette.background))
                         .overlay(RoundedRectangle(cornerRadius: 8).stroke(palette.border, lineWidth: 0.8))
@@ -217,12 +171,198 @@ struct PetLibraryView: View {
         }
     }
 
+    // MARK: - Installed Pets Tab
+
+    private var installedTabView: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundColor(palette.secondaryText)
+                    TextField("搜索已安装宠物（自动识别 ~/.hermes/pets 与 .petpack）...", text: $searchQuery)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 13.5))
+                        .foregroundColor(palette.primaryText)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 10).fill(palette.cardBackground))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.border, lineWidth: 1))
+
+                Button("导入宠物文件夹") {
+                    importPetPack()
+                }
+                .buttonStyle(.bordered)
+            }
+
+            if let err = importError {
+                Text(err)
+                    .font(.system(size: 12))
+                    .foregroundColor(.red)
+            }
+
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+                ForEach(filteredPacks) { pack in
+                    let isSelected = pack.id == coordinator.settings.selectedPetId
+                    Button {
+                        coordinator.selectPet(id: pack.id)
+                    } label: {
+                        HStack(spacing: 12) {
+                            PetThumbnailView(pack: pack, size: 58)
+                                .padding(4)
+                                .background(RoundedRectangle(cornerRadius: 10).fill(Color(red: 0.84, green: 0.82, blue: 0.78).opacity(0.55)))
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 5) {
+                                    Text(pack.manifest.name)
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundColor(palette.primaryText)
+                                    badgeTag(pack.sourceLabel, color: pack.format.isPetdexAtlas ? palette.success : palette.secondaryText)
+                                    if pack.format.supports16DirLook {
+                                        badgeTag("V2 · 16向追视", color: palette.accent)
+                                    } else if pack.format.isPetdexAtlas {
+                                        badgeTag("V1 · 9态逐帧", color: .blue)
+                                    }
+                                    if isSelected {
+                                        badgeTag("使用中", color: palette.accent)
+                                    }
+                                }
+                                Text(pack.id)
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .foregroundColor(palette.secondaryText)
+                                Text(pack.manifest.description)
+                                    .font(.system(size: 11))
+                                    .foregroundColor(palette.secondaryText)
+                                    .lineLimit(2)
+                            }
+                            Spacer()
+                        }
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 12).fill(isSelected ? palette.selectedFill : palette.cardBackground))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12)
+                                .stroke(isSelected ? palette.accent : palette.border, lineWidth: isSelected ? 1.4 : 0.8)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    // MARK: - Petdex Online Registry Tab
+
+    private var petdexOnlineTabView: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundColor(palette.secondaryText)
+                    TextField("搜索宠物名称、slug 或作者（如 噜噜 / roubao / zhizhi / cache-capy）...", text: $onlineQuery)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 13.5))
+                        .foregroundColor(palette.primaryText)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 10).fill(palette.cardBackground))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.border, lineWidth: 1))
+
+                Button {
+                    Task { await coordinator.loadPetdexCatalog(forceRefresh: true) }
+                } label: {
+                    if coordinator.isLoadingPetdex {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Text("刷新目录")
+                    }
+                }
+                .buttonStyle(.bordered)
+            }
+
+            if let err = coordinator.petdexError {
+                Text(err)
+                    .font(.system(size: 12))
+                    .foregroundColor(.red)
+            }
+
+            if coordinator.isLoadingPetdex && coordinator.petdexCatalog.isEmpty {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("正在拉取 Petdex 社区宠物目录...")
+                        .font(.system(size: 13))
+                        .foregroundColor(palette.secondaryText)
+                }
+                .padding(.vertical, 24)
+            } else {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+                    ForEach(onlineMatches) { entry in
+                        let isInstalled = installedIds.contains(entry.slug)
+                        let isInstalling = coordinator.installingPetSlug == entry.slug
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(entry.displayName)
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .foregroundColor(palette.primaryText)
+                                    if let kind = entry.kind {
+                                        badgeTag(kind, color: palette.secondaryText)
+                                    }
+                                }
+                                Text("\(entry.slug)\(entry.submittedBy.map { " · by \($0)" } ?? "")")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundColor(palette.secondaryText)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+
+                            if isInstalling {
+                                ProgressView().controlSize(.small)
+                            } else if isInstalled {
+                                Button("使用中/切换") {
+                                    coordinator.selectPet(id: entry.slug)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            } else {
+                                Button("安装并上桌") {
+                                    Task { await coordinator.installPetdexPet(entry) }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(palette.accent)
+                                .controlSize(.small)
+                            }
+                        }
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(palette.cardBackground))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.border, lineWidth: 0.8))
+                    }
+                }
+
+                if coordinator.petdexTotalCount > 0 {
+                    Text("显示 \(coordinator.petdexTotalCount) 个中的 \(onlineMatches.count) 个——输入关键词以缩小范围")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(palette.secondaryText)
+                }
+            }
+        }
+    }
+
+    private func badgeTag(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundColor(color)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1.5)
+            .background(Capsule().fill(color.opacity(0.13)))
+    }
+
     private func importPetPack() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
-        panel.prompt = "选择 .petpack 文件夹"
+        panel.prompt = "选择 .petpack 或 pet.json 所在文件夹"
         if panel.runModal() == .OK, let url = panel.url {
             do {
                 try coordinator.importPetPack(from: url)

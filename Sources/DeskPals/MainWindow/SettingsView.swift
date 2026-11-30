@@ -141,6 +141,16 @@ struct SettingsView: View {
                             set: { _ in coordinator.togglePinnedMode() }
                         ))
 
+                        Toggle("允许宠物在窗口顶栏与 Dock 自主跑跳漫步", isOn: Binding(
+                            get: { coordinator.settings.autonomousRoamingEnabled },
+                            set: { v in coordinator.updateSettings { $0.autonomousRoamingEnabled = v } }
+                        ))
+
+                        Toggle("开启 V2 宠物 16 方向真实鼠标转头追视", isOn: Binding(
+                            get: { coordinator.settings.gaze16DirectionEnabled },
+                            set: { v in coordinator.updateSettings { $0.gaze16DirectionEnabled = v } }
+                        ))
+
                         HStack {
                             Text("全局快记热键")
                                 .frame(width: 96, alignment: .leading)

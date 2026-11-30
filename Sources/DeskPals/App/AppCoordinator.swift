@@ -14,12 +14,18 @@ final class AppCoordinator: ObservableObject {
     @Published var personas: [PersonaConfig] = []
     @Published var settings: AppSettings
     @Published var petPacks: [LoadedPetPack] = []
+    @Published var petdexCatalog: [PetdexCatalogEntry] = []
+    @Published var petdexTotalCount: Int = 0
+    @Published var isLoadingPetdex: Bool = false
+    @Published var installingPetSlug: String?
+    @Published var petdexError: String?
     @Published var currentAppCategory: AppContextCategory = .idle
     @Published var focusSecondsRemaining: Int = 0
     @Published var selectedMainTab: MainWindowTab = .tasks
 
     let store: SQLiteStore
     private let packLoader = PetPackLoader()
+    private let petdexClient = PetdexCatalogClient()
     private let stateMachine = PetStateMachine()
     private let aiClient = OpenCodeGoClient()
     private let reminderEngine = ReminderEngine()
@@ -28,6 +34,8 @@ final class AppCoordinator: ObservableObject {
     private let windowTracker = WindowTracker()
     private let idleDetector = ActivityIdleDetector()
     private let anchorCoordinator = AnchorCoordinator()
+    private let locomotion = PetLocomotionController()
+    private var lastTrackedWindowInfo: TrackedWindowInfo?
     private lazy var hotkeyManager = GlobalHotkeyManager { [weak self] in
         self?.toggleQuickCapture()
     }
@@ -117,6 +125,7 @@ final class AppCoordinator: ObservableObject {
         }
 
         canvas.onHoverStart = { [weak self] in
+            self?.locomotion.cancel()
             self?.stateMachine.setHovering(true)
             self?.refreshPetSprite()
         }
@@ -165,6 +174,7 @@ final class AppCoordinator: ObservableObject {
         }
 
         canvas.onDragBegan = { [weak self] in
+            self?.locomotion.cancel()
             self?.todayPopover.hide()
             self?.bubblePanel.hide()
             self?.stateMachine.setDragging(true)
@@ -173,6 +183,7 @@ final class AppCoordinator: ObservableObject {
 
         canvas.onDragMoved = { [weak self] newOrigin in
             self?.petPanel.move(to: newOrigin, animated: false)
+            self?.locomotion.syncCurrentOrigin(newOrigin)
         }
 
         canvas.onDragEnded = { [weak self] in
@@ -181,6 +192,7 @@ final class AppCoordinator: ObservableObject {
             let frame = self.petPanel.panel.frame
             let snapped = self.anchorCoordinator.snapAfterDrag(origin: frame.origin, size: frame.size)
             self.petPanel.move(to: snapped.snappedOrigin, animated: true)
+            self.locomotion.syncCurrentOrigin(snapped.snappedOrigin)
 
             self.updateSettings { s in
                 s.isPinned = true
@@ -190,6 +202,15 @@ final class AppCoordinator: ObservableObject {
             }
             self.stateMachine.setContext(appCategory: self.currentAppCategory, anchor: snapped.mode)
             self.refreshPetSprite()
+        }
+
+        locomotion.onMoveStep = { [weak self] pt in
+            self?.petPanel.move(to: pt, animated: false)
+        }
+
+        locomotion.onLocomotionStateChanged = { [weak self] st in
+            self?.stateMachine.setLocomotionState(st)
+            self?.refreshPetSprite()
         }
 
         canvas.onScaleDelta = { [weak self] delta in
@@ -220,6 +241,7 @@ final class AppCoordinator: ObservableObject {
             self.currentAppCategory = ctx.category
             self.appJustSwitchedFlag = true
             let winInfo = self.windowTracker.activeWindowInfo(for: ctx.pid)
+            self.lastTrackedWindowInfo = winInfo
             self.isFullscreenWindowActive = winInfo?.isFullscreen ?? false
 
             let size = self.currentPetDisplaySize()
@@ -229,12 +251,47 @@ final class AppCoordinator: ObservableObject {
                 windowInfo: winInfo
             )
             if !self.settings.isPinned {
-                self.petPanel.move(to: placement.origin, animated: !spaceChanged)
+                if spaceChanged {
+                    self.locomotion.cancel()
+                    self.petPanel.move(to: placement.origin, animated: false)
+                    self.locomotion.syncCurrentOrigin(placement.origin)
+                } else {
+                    self.locomotion.transition(from: self.petPanel.panel.frame.origin, to: placement.origin)
+                }
             }
             self.stateMachine.setContext(appCategory: ctx.category, anchor: placement.mode)
             self.refreshPetSprite()
         }
         appObserver.start()
+
+        locomotion.startRoamingSchedule { [weak self] in
+            guard let self else { return nil }
+            let isDND = self.settings.dndUntil.map { $0 > Date() } ?? false
+            guard self.settings.autonomousRoamingEnabled,
+                  !self.settings.isPinned,
+                  !isDND,
+                  !self.isFullscreenWindowActive,
+                  self.currentAppCategory != .meeting,
+                  !self.stateMachine.isDragging,
+                  !self.stateMachine.isHovering else {
+                return nil
+            }
+            let size = self.currentPetDisplaySize()
+            if let win = self.lastTrackedWindowInfo, !win.isFullscreen, win.frame.width > size.width + 160 {
+                let minX = win.frame.minX + 115
+                let maxX = win.frame.maxX - size.width - 20
+                let screen = NSScreen.screens.first(where: { $0.frame.intersects(win.frame) }) ?? NSScreen.main ?? NSScreen.screens.first!
+                let clampedMin = max(screen.visibleFrame.minX + 8, minX)
+                let clampedMax = min(screen.visibleFrame.maxX - size.width - 8, maxX)
+                let y = min(max(screen.visibleFrame.minY, win.frame.maxY - 6), screen.visibleFrame.maxY - size.height)
+                if clampedMax > clampedMin + 40 {
+                    return (true, clampedMin...clampedMax, y)
+                }
+            }
+            let screen = NSScreen.main ?? NSScreen.screens.first!
+            let vis = screen.visibleFrame
+            return (true, (vis.minX + 30)...max(vis.minX + 40, vis.maxX - size.width - 30), vis.minY + 6)
+        }
 
         idleDetector.onPointerMoved = { [weak self] pt in
             self?.petPanel.canvasView.updatePointerGlobalLocation(pt)
@@ -653,6 +710,40 @@ final class AppCoordinator: ObservableObject {
         petPacks = packLoader.loadAllPacks()
     }
 
+    func loadPetdexCatalog(forceRefresh: Bool = false) async {
+        if !forceRefresh && !petdexCatalog.isEmpty { return }
+        isLoadingPetdex = true
+        petdexError = nil
+        do {
+            let resp = try await petdexClient.fetchCatalog(forceRefresh: forceRefresh)
+            petdexCatalog = resp.pets
+            petdexTotalCount = resp.total
+            isLoadingPetdex = false
+        } catch {
+            petdexError = error.localizedDescription
+            isLoadingPetdex = false
+        }
+    }
+
+    func searchPetdexCatalog(query: String) -> [PetdexCatalogEntry] {
+        petdexClient.search(query: query, in: petdexCatalog, limit: 60)
+    }
+
+    func installPetdexPet(_ entry: PetdexCatalogEntry) async {
+        installingPetSlug = entry.slug
+        petdexError = nil
+        do {
+            _ = try await petdexClient.install(entry: entry, into: packLoader.userPetPacksDirectory)
+            petPacks = packLoader.loadAllPacks()
+            selectPet(id: entry.slug)
+            installingPetSlug = nil
+            showQuickPetBubble("换上新伙伴「\(entry.displayName)」啦！滑滑鼠标试试 16 向追视和跑跳动作～")
+        } catch {
+            installingPetSlug = nil
+            petdexError = "安装 \(entry.displayName) 失败：\(error.localizedDescription)"
+        }
+    }
+
     func selectPersona(id: String) {
         var updated: [PersonaConfig] = []
         for var p in personas {
@@ -731,8 +822,9 @@ final class AppCoordinator: ObservableObject {
     private func currentPetDisplaySize() -> CGSize {
         let base = currentPet?.manifest.frameSize ?? PetFrameSize(width: 256, height: 256)
         let defaultScale = currentPet?.manifest.defaultScale ?? 0.44
-        let side = max(56, min(260, CGFloat(base.width) * CGFloat(defaultScale) * CGFloat(settings.petScale)))
-        return CGSize(width: side, height: side)
+        let w = max(56, min(260, CGFloat(base.width) * CGFloat(defaultScale) * CGFloat(settings.petScale)))
+        let h = max(56, min(280, CGFloat(base.height) * CGFloat(defaultScale) * CGFloat(settings.petScale)))
+        return CGSize(width: w, height: h)
     }
 
     private func refreshPetVisualsAndPosition(animated: Bool) {
@@ -740,6 +832,7 @@ final class AppCoordinator: ObservableObject {
         let winInfo = windowTracker.activeWindowInfo(for: appObserver.currentContext.pid)
         let placement = anchorCoordinator.computePlacement(petSize: size, settings: settings, windowInfo: winInfo)
         petPanel.setSize(size, anchorOrigin: placement.origin)
+        locomotion.syncCurrentOrigin(placement.origin)
         if animated {
             petPanel.move(to: placement.origin, animated: true)
         }
@@ -754,8 +847,10 @@ final class AppCoordinator: ObservableObject {
         let badge = snap.badge ?? resolved.suggestedBadge
         petPanel.canvasView.update(
             resolved: resolved,
+            format: pack.format,
             prefersSmooth: pack.manifest.prefersSmoothRendering,
-            badge: badge
+            badge: badge,
+            gaze16Enabled: settings.gaze16DirectionEnabled
         )
     }
 
@@ -779,6 +874,9 @@ final class AppCoordinator: ObservableObject {
         let pinTitle = settings.isPinned ? "切换为智能伴随" : "钉住当前位置"
         menu.addItem(withTitle: pinTitle, action: #selector(menuTogglePin), keyEquivalent: "").target = self
 
+        let roamTitle = settings.autonomousRoamingEnabled ? "暂停自由跑跳漫步" : "开启自由跑跳漫步"
+        menu.addItem(withTitle: roamTitle, action: #selector(menuToggleRoam), keyEquivalent: "").target = self
+
         let isDND = settings.dndUntil.map { $0 > Date() } ?? false
         menu.addItem(withTitle: isDND ? "关闭勿扰模式" : "开启 1 小时勿扰", action: #selector(menuToggleDND), keyEquivalent: "").target = self
 
@@ -799,6 +897,10 @@ final class AppCoordinator: ObservableObject {
     @objc private func menuTodayCard() { todayPopover.toggle(nearPetFrame: petPanel.panel.frame) }
     @objc private func menuMainWindow() { openMainWindow(tab: .petLibrary) }
     @objc private func menuTogglePin() { togglePinnedMode() }
+    @objc private func menuToggleRoam() {
+        updateSettings { $0.autonomousRoamingEnabled.toggle() }
+        if !settings.autonomousRoamingEnabled { locomotion.cancel() }
+    }
     @objc private func menuToggleDND() { executeSlashCommand("/dnd 1h") }
     @objc private func menuSizeSmall() { setPetScale(0.75) }
     @objc private func menuSizeMedium() { setPetScale(1.0) }

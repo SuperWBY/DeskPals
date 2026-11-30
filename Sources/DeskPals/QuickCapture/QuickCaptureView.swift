@@ -49,11 +49,8 @@ struct QuickCaptureView: View {
         VStack(alignment: .leading, spacing: 0) {
             // Search/Input Bar
             HStack(spacing: 12) {
-                if let pet = coordinator.currentPet, let img = NSImage(contentsOf: pet.previewURL) {
-                    Image(nsImage: img)
-                        .resizable()
-                        .interpolation(pet.manifest.prefersSmoothRendering ? .high : .none)
-                        .frame(width: 30, height: 30)
+                if let pet = coordinator.currentPet {
+                    PetThumbnailView(pack: pet, size: 30)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                 } else {
                     Image(systemName: "sparkles")

@@ -31,11 +31,8 @@ struct MainWindowView: View {
         NavigationSplitView {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 10) {
-                    if let pet = coordinator.currentPet, let img = NSImage(contentsOf: pet.previewURL) {
-                        Image(nsImage: img)
-                            .resizable()
-                            .interpolation(pet.manifest.prefersSmoothRendering ? .high : .none)
-                            .frame(width: 34, height: 34)
+                    if let pet = coordinator.currentPet {
+                        PetThumbnailView(pack: pet, size: 34)
                             .clipShape(RoundedRectangle(cornerRadius: 8))
                     }
                     VStack(alignment: .leading, spacing: 1) {
