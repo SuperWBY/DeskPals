@@ -99,7 +99,7 @@ public final class ReminderEngine: @unchecked Sendable {
                 let todayCount = tasks.filter { ($0.status == .todo || $0.status == .inProgress) && $0.bucket != .inbox }.count
                 let msg = todayCount > 0
                     ? "早安！今天有 \(todayCount) 件安排，先挑 1 件最轻松的开始吧。"
-                    : "早安！今天还没排任务，按 ⌥ + Space 随时丢给我～"
+                    : "早安！今天还没排任务，按 ⌥ + K 随时丢给我～"
                 enqueue(ReminderEvent(type: .morning, message: msg, scheduledAt: now))
             }
         }

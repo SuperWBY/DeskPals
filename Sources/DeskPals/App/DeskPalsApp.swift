@@ -23,7 +23,7 @@ struct DeskPalsApp: App {
 
     var body: some Scene {
         MenuBarExtra("DeskPals", systemImage: "pawprint.fill") {
-            Button("快速记一条 (⌥ + Space)") {
+            Button("快速记一条 (\(appDelegate.coordinator?.hotkeyDisplayLabel ?? "⌥ + K"))") {
                 appDelegate.coordinator?.toggleQuickCapture()
             }
             Button("打开今日与本周工作台") {

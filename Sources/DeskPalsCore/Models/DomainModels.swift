@@ -450,7 +450,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         openCodeFastModel: String = "glm-5",
         openCodeReviewModel: String = "kimi-k2.5",
         openCodeAPIStyle: OpenCodeAPIStyle = .openAICompatible,
-        hotkeyKeyCode: UInt32 = 49, // Space
+        hotkeyKeyCode: UInt32 = 40, // kVK_ANSI_K (⌥ + K)
         hotkeyModifiers: UInt32 = 2048, // optionKey (0x0800)
         unlockedMilestoneBadges: [String] = [],
         autonomousRoamingEnabled: Bool = true,

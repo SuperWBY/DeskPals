@@ -154,14 +154,28 @@ struct SettingsView: View {
                         HStack {
                             Text("全局快记热键")
                                 .frame(width: 96, alignment: .leading)
-                            Text(GlobalHotkeyManager.describe(
-                                keyCode: coordinator.settings.hotkeyKeyCode,
-                                modifiers: coordinator.settings.hotkeyModifiers
-                            ))
-                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(RoundedRectangle(cornerRadius: 6).fill(palette.selectedFill))
+                            Picker("", selection: Binding(
+                                get: {
+                                    HotkeyPreset.all.first(where: {
+                                        $0.keyCode == coordinator.settings.hotkeyKeyCode
+                                            && $0.modifiers == coordinator.settings.hotkeyModifiers
+                                    })?.id ?? "opt_k"
+                                },
+                                set: { presetId in
+                                    if let preset = HotkeyPreset.all.first(where: { $0.id == presetId }) {
+                                        coordinator.updateGlobalHotkey(keyCode: preset.keyCode, modifiers: preset.modifiers)
+                                    }
+                                }
+                            )) {
+                                ForEach(HotkeyPreset.all) { preset in
+                                    Text(preset.label).tag(preset.id)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(width: 220)
+                            Text("切换即刻生效")
+                                .font(.system(size: 11))
+                                .foregroundColor(palette.secondaryText)
                         }
                     }
                 }

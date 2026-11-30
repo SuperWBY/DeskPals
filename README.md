@@ -25,7 +25,7 @@ DeskPals 是一款专为 macOS（14+）打造的原生 Swift（AppKit + SwiftUI 
   - **16 方向真实转头追视（V2）**：鼠标在桌面滑动时，宠物按顺时针 22.5° 精确切换 Row 9 / Row 10 朝向帧，如 3D 般真转头看你；静止 2.5 秒后自动回到自然眨眼待机循环。
   - **真实跑跳漫步引擎**：不再只是贴纸平移，切换活跃窗口或在窗口顶栏/Dock 漫步时，真实播放 `running-left` / `running-right` 奔跑帧与 `jumping` 抛物线跳跃动作。
   - **零门槛接入 5,340+ 社区宠物**：自动发现本机 `~/.hermes/pets/`、`~/.codex/pets/`、`~/.petdex/pets/` 已安装宠物，并在应用内「宠物库与性格 → Petdex 在线库」支持搜索与一键下载上桌（含 `噜噜 / lulu-capybara-2`、`肉包 / roubao`、`ZhiZhi / pet-package-zhizhi3-0`、`Cache Capy / cache-capy`、`Nukey / nukey` 等）。
-- **类 Spotlight 全局快记栏（默认 `⌥ + Space`）**
+- **类 Spotlight 全局快记栏（默认 `⌥ + K`，设置中可实时切换）**
   - **直接输入回车秒存**：本地 `<50ms` 即时入库 + 停顿 `0.5s` 本地标签预览 + OpenCode Go 后台异步增强（解析时间、每日/每周循环、优先级、标签）。
   - **`? ` AI 副驾问答**：如 `? 今天任务太满了帮我重排`、`? 这周还有什么没完成`。
   - **`/` 轻指令补全**：`/dnd 1h`（勿扰）、`/focus 25m`（专注陪跑）、`/week`（本周工作台）、`/pin`（切换跟随/钉住）、`/size s|m|l`、`/pet`（宠物库）。

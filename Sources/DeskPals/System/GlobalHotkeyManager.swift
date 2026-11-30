@@ -1,7 +1,23 @@
 import Carbon
 import Foundation
 
-/// Registers a system-wide global hotkey via Carbon RegisterEventHotKey (defaults to Option + Space).
+struct HotkeyPreset: Identifiable, Hashable {
+    let id: String
+    let label: String
+    let keyCode: UInt32
+    let modifiers: UInt32
+
+    static let all: [HotkeyPreset] = [
+        HotkeyPreset(id: "opt_k", label: "⌥ + K（默认推荐）", keyCode: UInt32(kVK_ANSI_K), modifiers: UInt32(optionKey)),
+        HotkeyPreset(id: "opt_shift_space", label: "⌥ + ⇧ + Space", keyCode: UInt32(kVK_Space), modifiers: UInt32(optionKey | shiftKey)),
+        HotkeyPreset(id: "ctrl_opt_space", label: "⌃ + ⌥ + Space", keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey | optionKey)),
+        HotkeyPreset(id: "cmd_shift_k", label: "⌘ + ⇧ + K", keyCode: UInt32(kVK_ANSI_K), modifiers: UInt32(cmdKey | shiftKey)),
+        HotkeyPreset(id: "opt_j", label: "⌥ + J", keyCode: UInt32(kVK_ANSI_J), modifiers: UInt32(optionKey)),
+        HotkeyPreset(id: "opt_t", label: "⌥ + T", keyCode: UInt32(kVK_ANSI_T), modifiers: UInt32(optionKey))
+    ]
+}
+
+/// Registers a system-wide global hotkey via Carbon RegisterEventHotKey (defaults to Option + K).
 final class GlobalHotkeyManager {
     private var hotKeyRef: EventHotKeyRef?
     private var eventHandlerRef: EventHandlerRef?
@@ -15,7 +31,7 @@ final class GlobalHotkeyManager {
         unregister()
     }
 
-    func register(keyCode: UInt32 = UInt32(kVK_Space), modifiers: UInt32 = UInt32(optionKey)) {
+    func register(keyCode: UInt32 = UInt32(kVK_ANSI_K), modifiers: UInt32 = UInt32(optionKey)) {
         unregister()
 
         var eventType = EventTypeSpec(

@@ -118,7 +118,7 @@ struct TodayPopoverView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     sectionHeader("今日任务", count: todayTasks.count)
                     if todayTasks.isEmpty {
-                        Text("今天清空啦～或者按 ⌥ + Space 记一条")
+                        Text("今天清空啦～或者按 \(coordinator.hotkeyDisplayLabel) 记一条")
                             .font(.system(size: 12))
                             .foregroundColor(palette.secondaryText)
                             .padding(.vertical, 4)

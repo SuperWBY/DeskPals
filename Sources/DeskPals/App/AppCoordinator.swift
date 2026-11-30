@@ -59,6 +59,10 @@ final class AppCoordinator: ObservableObject {
         personas.first(where: { $0.isSelected }) ?? personas.first ?? PersonaConfig.defaults[0]
     }
 
+    var hotkeyDisplayLabel: String {
+        GlobalHotkeyManager.describe(keyCode: settings.hotkeyKeyCode, modifiers: settings.hotkeyModifiers)
+    }
+
     init() {
         do {
             self.store = try SQLiteStore()
@@ -94,10 +98,20 @@ final class AppCoordinator: ObservableObject {
         proposals = (try? store.fetchProposals()) ?? []
         personas = (try? store.fetchPersonas()) ?? PersonaConfig.defaults
 
+        if (try? store.getKV(key: "did_migrate_hotkey_opt_k")) == nil {
+            try? store.setKV(key: "did_migrate_hotkey_opt_k", value: "1")
+            if settings.hotkeyKeyCode == 49 && settings.hotkeyModifiers == 2048 {
+                updateSettings {
+                    $0.hotkeyKeyCode = 40
+                    $0.hotkeyModifiers = 2048
+                }
+            }
+        }
+
         if tasks.isEmpty && (try? store.getKV(key: "did_seed_welcome")) == nil {
             try? store.setKV(key: "did_seed_welcome", value: "1")
             let sampleToday = TaskItem(
-                title: "按 ⌥ + Space 试试用自然语言添加第一条任务",
+                title: "按 \(hotkeyDisplayLabel) 试试用自然语言添加第一条任务",
                 bucket: .today,
                 priority: .medium,
                 estimatedMinutes: 5,
@@ -148,7 +162,7 @@ final class AppCoordinator: ObservableObject {
             if let next = openToday.sorted(by: { ($0.effectiveTargetDate ?? .distantFuture) < ($1.effectiveTargetDate ?? .distantFuture) }).first {
                 summary = "待做 \(openToday.count) 件 · 下一件：\(next.title)"
             } else {
-                summary = "今天待办已清空！按 ⌥ + Space 随时记一条"
+                summary = "今天待办已清空！按 \(self.hotkeyDisplayLabel) 随时记一条"
             }
             self.bubblePanel.showBubble(
                 message: summary,
@@ -802,6 +816,15 @@ final class AppCoordinator: ObservableObject {
         try? store.saveSettings(copy)
     }
 
+    func updateGlobalHotkey(keyCode: UInt32, modifiers: UInt32) {
+        updateSettings {
+            $0.hotkeyKeyCode = keyCode
+            $0.hotkeyModifiers = modifiers
+        }
+        hotkeyManager.register(keyCode: keyCode, modifiers: modifiers)
+        showQuickPetBubble("全局快记快捷键已更新为 \(hotkeyDisplayLabel)，立即生效！")
+    }
+
     func openMainWindow(tab: MainWindowTab = .tasks) {
         selectedMainTab = tab
         if mainWindow == nil {
@@ -883,7 +906,7 @@ final class AppCoordinator: ObservableObject {
 
     private func buildContextMenu() -> NSMenu {
         let menu = NSMenu()
-        menu.addItem(withTitle: "快速记一条 (⌥ + Space)", action: #selector(menuQuickCapture), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "快速记一条 (\(hotkeyDisplayLabel))", action: #selector(menuQuickCapture), keyEquivalent: "").target = self
         menu.addItem(withTitle: "查看今日任务", action: #selector(menuTodayCard), keyEquivalent: "").target = self
         menu.addItem(withTitle: "打开完整工作台 & 宠物库", action: #selector(menuMainWindow), keyEquivalent: "").target = self
         menu.addItem(.separator())
