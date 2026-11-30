@@ -116,6 +116,72 @@ struct ApplePillButton: View {
     }
 }
 
+struct AppleCollapsibleSection<Content: View>: View {
+    let title: String
+    var count: Int? = nil
+    @Binding var isExpanded: Bool
+    let palette: ThemePalette
+    @ViewBuilder let content: () -> Content
+
+    @State private var isHovered = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(.snappy(duration: 0.22)) {
+                    isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(palette.secondaryText)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                        .frame(width: 14)
+
+                    Text(title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(palette.primaryText)
+
+                    if let count {
+                        Text("\(count)")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundColor(palette.secondaryText)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(palette.selectedFill))
+                    }
+
+                    Spacer()
+
+                    Text(isExpanded ? "收起" : "展开")
+                        .font(.system(size: 10.5))
+                        .foregroundColor(palette.secondaryText.opacity(isHovered ? 0.95 : 0.6))
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 7)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(isHovered ? palette.selectedFill : palette.selectedFill.opacity(0.45))
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering in
+                withAnimation(.easeOut(duration: 0.12)) {
+                    isHovered = hovering
+                }
+            }
+
+            if isExpanded {
+                content()
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+    }
+}
+
 struct ThemePalette {
     var background: Color
     var cardBackground: Color

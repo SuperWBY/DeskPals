@@ -167,20 +167,24 @@ struct TodayPopoverView: View {
                         }
                     }
 
-                    DisclosureGroup(isExpanded: $showWeeklySection) {
+                    AppleCollapsibleSection(
+                        title: "近 7 天排期",
+                        count: weekTasks.count,
+                        isExpanded: $showWeeklySection,
+                        palette: palette
+                    ) {
                         if weekTasks.isEmpty {
                             Text("近几天暂无其他排期")
                                 .font(.system(size: 12))
                                 .foregroundColor(palette.secondaryText)
+                                .padding(.horizontal, 4)
                         } else {
-                            ForEach(weekTasks.prefix(8)) { task in
-                                taskRow(task)
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(weekTasks.prefix(8)) { task in
+                                    taskRow(task)
+                                }
                             }
                         }
-                    } label: {
-                        Text("近 7 天排期（\(weekTasks.count)）")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundColor(palette.secondaryText)
                     }
                 }
             }

@@ -85,7 +85,11 @@ struct SettingsView: View {
                             }
                         }
 
-                        DisclosureGroup("高级连接设置", isExpanded: $showAdvancedAI) {
+                        AppleCollapsibleSection(
+                            title: "高级连接设置",
+                            isExpanded: $showAdvancedAI,
+                            palette: palette
+                        ) {
                             VStack(alignment: .leading, spacing: 10) {
                                 HStack {
                                     Text("快捷预设")
@@ -171,10 +175,8 @@ struct SettingsView: View {
                                     .textFieldStyle(.roundedBorder)
                                 }
                             }
-                            .padding(.top, 8)
+                            .padding(.top, 4)
                         }
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundColor(palette.secondaryText)
                     }
                 }
 
@@ -334,7 +336,11 @@ struct SettingsView: View {
                             .font(.system(size: 11.5))
                             .foregroundColor(palette.secondaryText)
 
-                        DisclosureGroup("调整问候时段", isExpanded: $showGreetingHours) {
+                        AppleCollapsibleSection(
+                            title: "调整问候时段",
+                            isExpanded: $showGreetingHours,
+                            palette: palette
+                        ) {
                             HStack(spacing: 16) {
                                 timeField("早上", hour: Binding(
                                     get: { coordinator.settings.morningBriefHour },
@@ -358,16 +364,18 @@ struct SettingsView: View {
                                     set: { v in coordinator.updateSettings { $0.eveningReviewMinute = v } }
                                 ))
                             }
-                            .padding(.top, 6)
+                            .padding(.top, 4)
                         }
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundColor(palette.secondaryText)
                     }
                 }
 
                 // 6. Permissions & Local Backup (collapsed)
                 settingsCard(title: "权限与数据备份") {
-                    DisclosureGroup("辅助功能权限与本地导出", isExpanded: $showSystemBackup) {
+                    AppleCollapsibleSection(
+                        title: "辅助功能权限与本地导出",
+                        isExpanded: $showSystemBackup,
+                        palette: palette
+                    ) {
                         VStack(alignment: .leading, spacing: 10) {
                             HStack {
                                 Text("窗口贴附权限")
@@ -399,9 +407,8 @@ struct SettingsView: View {
                                 }
                             }
                         }
-                        .padding(.top, 8)
+                        .padding(.top, 4)
                     }
-                    .font(.system(size: 12.5, weight: .medium))
                 }
             }
             .padding(22)
