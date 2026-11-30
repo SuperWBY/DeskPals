@@ -33,6 +33,51 @@ struct SettingsView: View {
                         }
 
                         HStack {
+                            Text("快捷预设")
+                                .frame(width: 96, alignment: .leading)
+                            HStack(spacing: 8) {
+                                ForEach(OpenCodeEndpointPreset.all) { preset in
+                                    let isActive = coordinator.settings.openCodeBaseURL
+                                        .trimmingCharacters(in: CharacterSet(charactersIn: "/ ")) == preset.baseURL
+                                    Button {
+                                        let currentBase = coordinator.settings.openCodeBaseURL
+                                            .trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+                                        let styleChanged = coordinator.settings.openCodeAPIStyle != preset.apiStyle
+                                        let currentPreset = OpenCodeEndpointPreset.all.first(where: { $0.baseURL == currentBase })
+                                        coordinator.updateSettings { s in
+                                            s.openCodeAPIStyle = preset.apiStyle
+                                            s.openCodeBaseURL = preset.baseURL
+                                            if styleChanged
+                                                || s.openCodeFastModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                                || s.openCodeFastModel == "glm-5"
+                                                || s.openCodeFastModel == currentPreset?.fastModel {
+                                                s.openCodeFastModel = preset.fastModel
+                                            }
+                                            if styleChanged
+                                                || s.openCodeReviewModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                                || s.openCodeReviewModel == "kimi-k2.5"
+                                                || s.openCodeReviewModel == currentPreset?.reviewModel {
+                                                s.openCodeReviewModel = preset.reviewModel
+                                            }
+                                        }
+                                        connectionStatus = ""
+                                    } label: {
+                                        Text(preset.label)
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 5)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 7)
+                                                    .fill(isActive ? palette.accent : palette.selectedFill)
+                                            )
+                                            .foregroundColor(isActive ? .white : palette.primaryText)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+
+                        HStack {
                             Text("接口风格")
                                 .frame(width: 96, alignment: .leading)
                             Picker("", selection: Binding(
@@ -49,7 +94,7 @@ struct SettingsView: View {
                         HStack {
                             Text("Base URL")
                                 .frame(width: 96, alignment: .leading)
-                            TextField("https://opencode.ai/zen/v1", text: Binding(
+                            TextField("https://opencode.ai/inference/go/openai/v1", text: Binding(
                                 get: { coordinator.settings.openCodeBaseURL },
                                 set: { v in coordinator.updateSettings { $0.openCodeBaseURL = v } }
                             ))
@@ -59,7 +104,7 @@ struct SettingsView: View {
                         HStack {
                             Text("快记模型")
                                 .frame(width: 96, alignment: .leading)
-                            TextField("glm-5", text: Binding(
+                            TextField("glm-5.3-flash", text: Binding(
                                 get: { coordinator.settings.openCodeFastModel },
                                 set: { v in coordinator.updateSettings { $0.openCodeFastModel = v } }
                             ))
@@ -67,14 +112,19 @@ struct SettingsView: View {
 
                             Text("复盘模型")
                                 .frame(width: 68, alignment: .trailing)
-                            TextField("kimi-k2.5", text: Binding(
+                            TextField("glm-5.3", text: Binding(
                                 get: { coordinator.settings.openCodeReviewModel },
                                 set: { v in coordinator.updateSettings { $0.openCodeReviewModel = v } }
                             ))
                             .textFieldStyle(.roundedBorder)
                         }
 
-                        HStack {
+                        Text("说明：已针对 OpenCode Go 订阅自动附带 x-opencode-session 与 User-Agent 请求头；推荐模型 glm-5.3-flash、glm-5.3、deepseek-v4.1-flash、kimi-k3。")
+                            .font(.system(size: 11))
+                            .foregroundColor(palette.secondaryText)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        HStack(alignment: .top) {
                             Button {
                                 isTesting = true
                                 _ = KeychainHelper.saveAPIKey(apiKeyInput)
@@ -94,7 +144,8 @@ struct SettingsView: View {
                             if !connectionStatus.isEmpty {
                                 Text(connectionStatus)
                                     .font(.system(size: 12))
-                                    .foregroundColor(palette.secondaryText)
+                                    .foregroundColor(connectionStatus.hasPrefix("连接成功") ? palette.success : .red)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                     }

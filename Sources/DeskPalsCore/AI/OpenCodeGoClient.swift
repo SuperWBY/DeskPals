@@ -15,10 +15,91 @@ public struct AITaskParsePayload: Codable, Sendable {
         public var estimatedMinutes: Int?
         public var isHardDeadline: Bool?
         public var tags: [String]?
+        public var note: String?
     }
     public var action: String?
     public var tasks: [Item]
     public var petAck: String?
+}
+
+public struct AIChatMessage: Codable, Equatable, Sendable {
+    public var role: String
+    public var content: String
+
+    public init(role: String, content: String) {
+        self.role = role
+        self.content = content
+    }
+}
+
+public struct AIClarificationQuestion: Codable, Identifiable, Equatable, Sendable {
+    public var id: String
+    public var question: String
+    public var options: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case question
+        case options
+    }
+
+    public init(id: String? = nil, question: String, options: [String] = []) {
+        self.id = id ?? question
+        self.question = question
+        self.options = options
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let q = try c.decode(String.self, forKey: .question)
+        self.question = q
+        self.id = try c.decodeIfPresent(String.self, forKey: .id) ?? q
+        self.options = try c.decodeIfPresent([String].self, forKey: .options) ?? []
+    }
+}
+
+public enum AITaskPlanStatus: String, Codable, Equatable, Sendable {
+    case ready
+    case needsClarification = "needs_clarification"
+}
+
+public struct AITaskPlanPayload: Codable, Sendable {
+    public var status: String?
+    public var summary: String?
+    public var tasks: [AITaskParsePayload.Item]?
+    public var clarificationQuestions: [AIClarificationQuestion]?
+    public var petAck: String?
+}
+
+public struct AITaskPlanResult: Equatable, Sendable {
+    public var status: AITaskPlanStatus
+    public var summary: String
+    public var drafts: [ParsedTaskDraft]
+    public var clarificationQuestions: [AIClarificationQuestion]
+    public var petAck: String
+    public var rawAssistantJSON: String
+    public var usedLocalFallback: Bool
+    public var fallbackReason: String?
+
+    public init(
+        status: AITaskPlanStatus,
+        summary: String,
+        drafts: [ParsedTaskDraft],
+        clarificationQuestions: [AIClarificationQuestion] = [],
+        petAck: String,
+        rawAssistantJSON: String = "",
+        usedLocalFallback: Bool = false,
+        fallbackReason: String? = nil
+    ) {
+        self.status = status
+        self.summary = summary
+        self.drafts = drafts
+        self.clarificationQuestions = clarificationQuestions
+        self.petAck = petAck
+        self.rawAssistantJSON = rawAssistantJSON
+        self.usedLocalFallback = usedLocalFallback
+        self.fallbackReason = fallbackReason
+    }
 }
 
 public struct AICoPilotProposalPayload: Codable, Sendable {
@@ -73,16 +154,19 @@ public enum OpenCodeError: Error, LocalizedError {
 }
 
 /// OpenCode Go AI Client supporting OpenAI-compatible & Anthropic-compatible endpoints,
-/// with fast timeout and graceful local fallback.
+/// with mandatory session header routing, fast timeout, and graceful local fallback.
 public final class OpenCodeGoClient: @unchecked Sendable {
-    private let session: URLSession
-    private let iso = ISO8601DateFormatter()
+    public static let clientUserAgent = "DeskPals/1.0"
 
-    public init(timeoutSeconds: TimeInterval = 12) {
+    private let session: URLSession
+    private let defaultSessionId: String
+
+    public init(timeoutSeconds: TimeInterval = 25, sessionId: String? = nil) {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = timeoutSeconds
-        config.timeoutIntervalForResource = timeoutSeconds + 5
+        config.timeoutIntervalForResource = timeoutSeconds + 10
         self.session = URLSession(configuration: config)
+        self.defaultSessionId = sessionId ?? "deskpals-\(UUID().uuidString.lowercased())"
     }
 
     public func testConnection(settings: AppSettings, apiKey: String) async throws -> String {
@@ -112,8 +196,8 @@ public final class OpenCodeGoClient: @unchecked Sendable {
 
         let contract = """
         把用户的自然语言任务录入解析为严格 JSON 对象，格式：
-        {"action":"create_tasks","tasks":[{"title":"...","bucket":"inbox|today|scheduled","dueAt":"ISO8601或null","scheduledStart":"ISO8601或null","frequency":"daily|weekly|null","weekdays":[1..7],"targetCountPerWeek":1,"priority":"low|medium|high","estimatedMinutes":25,"isHardDeadline":false,"tags":["工作"]}],"petAck":"一句可爱短确认"}
-        仅输出 JSON，不要包含 Markdown 代码块或额外解释。当前基准时间：\(iso.string(from: now))。
+        {"action":"create_tasks","tasks":[{"title":"...","bucket":"inbox|today|scheduled","dueAt":"ISO8601或null","scheduledStart":"ISO8601或null","frequency":"daily|weekly|null","weekdays":[1..7],"targetCountPerWeek":1,"priority":"low|medium|high","estimatedMinutes":25,"isHardDeadline":false,"tags":["工作"],"note":"可选备注"}],"petAck":"一句可爱短确认"}
+        仅输出 JSON，不要包含 Markdown 代码块或额外解释。当前基准时间：\(Self.formatLocalISOTime(now))。
         """
         let sys = PromptBuilder.buildSystemPrompt(
             persona: persona,
@@ -131,31 +215,7 @@ public final class OpenCodeGoClient: @unchecked Sendable {
                 userPrompt: "用户输入：\(input)"
             )
             let payload = try Self.decodeJSON(AITaskParsePayload.self, from: raw)
-            let drafts = payload.tasks.map { item -> ParsedTaskDraft in
-                let due = item.dueAt.flatMap { iso.date(from: $0) }
-                let start = item.scheduledStart.flatMap { iso.date(from: $0) }
-                let freq = item.frequency.flatMap { RecurrenceFrequency(rawValue: $0) }
-                let rule = freq.map {
-                    RecurrenceRule(
-                        frequency: $0,
-                        weekdays: item.weekdays ?? [],
-                        targetCountPerWeek: item.targetCountPerWeek ?? 1
-                    )
-                }
-                let bucket = item.bucket.flatMap { TaskBucket(rawValue: $0) }
-                    ?? ((start ?? due) != nil ? .scheduled : .inbox)
-                return ParsedTaskDraft(
-                    title: item.title,
-                    bucket: bucket,
-                    dueAt: due,
-                    scheduledStart: start,
-                    recurrence: rule,
-                    priority: item.priority.flatMap { TaskPriority(rawValue: $0) } ?? .medium,
-                    estimatedMinutes: item.estimatedMinutes ?? 25,
-                    isHardDeadline: item.isHardDeadline ?? false,
-                    tags: item.tags ?? []
-                )
-            }
+            let drafts = Self.mapTaskItems(payload.tasks)
             if drafts.isEmpty { return fallback }
             return TaskParseResult(
                 action: payload.action ?? "create_tasks",
@@ -164,6 +224,156 @@ public final class OpenCodeGoClient: @unchecked Sendable {
             )
         } catch {
             return fallback
+        }
+    }
+
+    public func planTasksWithAI(
+        conversation: [AIChatMessage],
+        existingTasks: [TaskItem],
+        memories: [HabitMemoryItem],
+        appContext: AppContextCategory,
+        persona: PersonaConfig,
+        settings: AppSettings,
+        apiKey: String?,
+        sessionId: String,
+        now: Date = Date()
+    ) async -> AITaskPlanResult {
+        let combinedUserInput = conversation
+            .filter { $0.role == "user" }
+            .map(\.content)
+            .joined(separator: "\n")
+        let fallback = LocalFallbackParser.parse(combinedUserInput, now: now)
+
+        guard let key = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else {
+            return AITaskPlanResult(
+                status: .ready,
+                summary: "离线本地已拆解为 \(fallback.drafts.count) 项任务",
+                drafts: fallback.drafts,
+                clarificationQuestions: [],
+                petAck: fallback.petAck,
+                usedLocalFallback: true,
+                fallbackReason: nil
+            )
+        }
+
+        let contextSummary = PromptBuilder.formatContextSummary(now: now, tasks: existingTasks, appContext: appContext)
+        let contract = """
+        你的任务是把用户的一段话（可能包含多件事、混合目标、模糊时间）拆解为清晰的任务安排。
+        严格只输出一个 JSON 对象，不要 Markdown 代码块，不要任何多余文本。JSON 格式如下：
+        {
+          "status": "ready" 或 "needs_clarification",
+          "summary": "一句简短总结，例如：识别出 3 件事项，需要确认两处时间安排",
+          "tasks": [
+            {
+              "title": "清晰简短的任务标题",
+              "bucket": "inbox" | "today" | "scheduled",
+              "dueAt": "带本地时区的ISO8601字符串如2026-11-30T18:00:00+08:00或null",
+              "scheduledStart": "带本地时区的ISO8601字符串或null",
+              "frequency": "daily" | "weekly" | null,
+              "weekdays": [1..7],
+              "targetCountPerWeek": 1,
+              "priority": "low" | "medium" | "high",
+              "estimatedMinutes": 25,
+              "isHardDeadline": false,
+              "tags": ["工作"],
+              "note": "可选补充说明或null"
+            }
+          ],
+          "clarificationQuestions": [
+            {
+              "id": "q1",
+              "question": "针对模糊点的一句温和追问（不超过30字）",
+              "options": ["具体选项1", "具体选项2", "先放随手记不定时"]
+            }
+          ],
+          "petAck": "符合人设的一句简短回应（45字以内）"
+        }
+
+        判定规则：
+        1. 一段话里若包含多个独立事项，务必全部拆分成多条放进 "tasks" 数组；即便需要追问，也先把已识别的任务作为草稿放进 "tasks"。
+        2. 只有当确实存在关键排期歧义时才设 "status": "needs_clarification" 并给出 1~3 个精准问题（每个问题给 2~4 个可直接点击的 options）：
+           - 用户写了“找时间/这周看看/帮我排/顺便搞定”但没说哪天或上午/下午/晚上；
+           - 同一天新增后明显过载或与已有未完成任务时段冲突，需要询问优先顺序或挪到哪天；
+           - 明确需要具体钟点的约会/会议/截止时间但缺少时间点。
+        3. 如果时间与优先级已经足够明确（例如“明天上午写周报，晚上8点健身，顺便买咖啡”），或用户在补充对话里已经回答了你的追问（哪怕选择“先放随手记/你帮我定”），直接设为 "status": "ready"，"clarificationQuestions": []，并把所有任务的时间、bucket、优先级落实好。
+        4. 当前本地基准时间：\(Self.formatLocalISOTime(now))。输出的 ISO8601 时间必须使用相同本地时区偏移。
+        5. weekdays 遵循 1=周日, 2=周一 ... 7=周六。
+
+        \(contextSummary)
+        """
+
+        let sys = PromptBuilder.buildSystemPrompt(
+            persona: persona,
+            memories: memories,
+            includeMemories: true,
+            jsonContractInstruction: contract
+        )
+
+        let msgs = conversation.isEmpty ? [AIChatMessage(role: "user", content: combinedUserInput)] : conversation
+
+        do {
+            let raw = try await completeMessages(
+                settings: settings,
+                apiKey: key,
+                model: settings.openCodeFastModel,
+                systemPrompt: sys,
+                messages: msgs,
+                sessionId: sessionId
+            )
+            let payload = try Self.decodeJSON(AITaskPlanPayload.self, from: raw)
+            let drafts = Self.mapTaskItems(payload.tasks ?? [])
+            let questions = (payload.clarificationQuestions ?? []).filter {
+                !$0.question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+
+            let resolvedStatus: AITaskPlanStatus
+            if payload.status == AITaskPlanStatus.needsClarification.rawValue && !questions.isEmpty {
+                resolvedStatus = .needsClarification
+            } else {
+                resolvedStatus = .ready
+            }
+
+            if resolvedStatus == .ready && drafts.isEmpty {
+                return AITaskPlanResult(
+                    status: .ready,
+                    summary: "已识别 \(fallback.drafts.count) 项任务",
+                    drafts: fallback.drafts,
+                    clarificationQuestions: [],
+                    petAck: payload.petAck ?? fallback.petAck,
+                    rawAssistantJSON: raw,
+                    usedLocalFallback: true,
+                    fallbackReason: "AI 未返回有效任务列表，已自动使用本地解析。"
+                )
+            }
+
+            let defaultSummary = resolvedStatus == .needsClarification
+                ? "有 \(questions.count) 个细节想和你确认一下～"
+                : "已为你拆解并排好 \(drafts.count) 项任务"
+
+            return AITaskPlanResult(
+                status: resolvedStatus,
+                summary: (payload.summary?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                    ? payload.summary!
+                    : defaultSummary,
+                drafts: drafts,
+                clarificationQuestions: resolvedStatus == .needsClarification ? questions : [],
+                petAck: (payload.petAck?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                    ? payload.petAck!
+                    : (resolvedStatus == .needsClarification ? "先帮你捋清楚这几件事再排时间～" : "排好啦，确认没问题就存入清单！"),
+                rawAssistantJSON: raw,
+                usedLocalFallback: false,
+                fallbackReason: nil
+            )
+        } catch {
+            return AITaskPlanResult(
+                status: .ready,
+                summary: "AI 暂未连上，已由本地智能拆出 \(fallback.drafts.count) 项草稿",
+                drafts: fallback.drafts,
+                clarificationQuestions: [],
+                petAck: fallback.petAck,
+                usedLocalFallback: true,
+                fallbackReason: error.localizedDescription
+            )
         }
     }
 
@@ -253,7 +463,7 @@ public final class OpenCodeGoClient: @unchecked Sendable {
                 targetTaskId: dto.targetTaskId.flatMap { UUID(uuidString: $0) } ?? task.id,
                 reason: dto.reason,
                 suggestedSubtasks: dto.suggestedSubtasks ?? localProposal.suggestedSubtasks,
-                suggestedMoveToDate: dto.suggestedMoveToDate.flatMap { iso.date(from: $0) },
+                suggestedMoveToDate: dto.suggestedMoveToDate.flatMap { Self.parseFlexibleDate($0) },
                 petMood: dto.petMood ?? "encourage"
             )
         } catch {
@@ -358,6 +568,86 @@ public final class OpenCodeGoClient: @unchecked Sendable {
 
     // MARK: - Transport & JSON Helpers
 
+    public static func mapTaskItems(_ items: [AITaskParsePayload.Item]) -> [ParsedTaskDraft] {
+        items.compactMap { item -> ParsedTaskDraft? in
+            let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !title.isEmpty else { return nil }
+            let due = parseFlexibleDate(item.dueAt)
+            let start = parseFlexibleDate(item.scheduledStart)
+            let freq = item.frequency.flatMap { RecurrenceFrequency(rawValue: $0) }
+            let rule = freq.map {
+                RecurrenceRule(
+                    frequency: $0,
+                    weekdays: item.weekdays ?? [],
+                    targetCountPerWeek: item.targetCountPerWeek ?? 1
+                )
+            }
+            let bucket = item.bucket.flatMap { TaskBucket(rawValue: $0) }
+                ?? ((start ?? due) != nil ? .scheduled : .inbox)
+            let note = item.note?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return ParsedTaskDraft(
+                title: title,
+                bucket: bucket,
+                dueAt: due,
+                scheduledStart: start,
+                recurrence: rule,
+                priority: item.priority.flatMap { TaskPriority(rawValue: $0) } ?? .medium,
+                estimatedMinutes: max(5, item.estimatedMinutes ?? 25),
+                isHardDeadline: item.isHardDeadline ?? false,
+                tags: item.tags ?? [],
+                note: (note?.isEmpty == false) ? note : nil
+            )
+        }
+    }
+
+    public static func formatLocalISOTime(_ date: Date) -> String {
+        let iso = ISO8601DateFormatter()
+        iso.timeZone = .current
+        iso.formatOptions = [.withInternetDateTime]
+
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "zh_CN")
+        df.timeZone = .current
+        df.dateFormat = "EEEE"
+        return "\(iso.string(from: date)) (\(df.string(from: date)))"
+    }
+
+    public static func parseFlexibleDate(_ raw: String?) -> Date? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+
+        let fracISO = ISO8601DateFormatter()
+        fracISO.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = fracISO.date(from: trimmed) {
+            return d
+        }
+
+        let plainISO = ISO8601DateFormatter()
+        plainISO.formatOptions = [.withInternetDateTime]
+        if let d = plainISO.date(from: trimmed) {
+            return d
+        }
+
+        let localFormats = [
+            "yyyy-MM-dd'T'HH:mm:ss",
+            "yyyy-MM-dd'T'HH:mm",
+            "yyyy-MM-dd HH:mm:ss",
+            "yyyy-MM-dd HH:mm",
+            "yyyy-MM-dd"
+        ]
+        for format in localFormats {
+            let df = DateFormatter()
+            df.locale = Locale(identifier: "en_US_POSIX")
+            df.timeZone = .current
+            df.dateFormat = format
+            if let d = df.date(from: trimmed) {
+                return d
+            }
+        }
+        return nil
+    }
+
     public static func decodeJSON<T: Decodable>(_ type: T.Type, from rawText: String) throws -> T {
         let cleaned = extractJSONText(from: rawText)
         guard let data = cleaned.data(using: .utf8) else {
@@ -387,13 +677,14 @@ public final class OpenCodeGoClient: @unchecked Sendable {
         return s
     }
 
-    private func complete(
+    public static func buildURLRequest(
         settings: AppSettings,
         apiKey: String,
         model: String,
         systemPrompt: String,
-        userPrompt: String
-    ) async throws -> String {
+        messages: [AIChatMessage],
+        sessionId: String
+    ) throws -> URLRequest {
         let base = settings.openCodeBaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         guard !base.isEmpty else { throw OpenCodeError.invalidEndpoint }
 
@@ -405,30 +696,20 @@ public final class OpenCodeGoClient: @unchecked Sendable {
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+            req.setValue(clientUserAgent, forHTTPHeaderField: "User-Agent")
+            req.setValue(sessionId, forHTTPHeaderField: "x-opencode-session")
 
+            var apiMessages: [[String: String]] = [["role": "system", "content": systemPrompt]]
+            for msg in messages {
+                apiMessages.append(["role": msg.role, "content": msg.content])
+            }
             let body: [String: Any] = [
                 "model": model,
-                "temperature": 0.4,
-                "messages": [
-                    ["role": "system", "content": systemPrompt],
-                    ["role": "user", "content": userPrompt]
-                ]
+                "temperature": 0.35,
+                "messages": apiMessages
             ]
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
-
-            let (data, resp) = try await session.data(for: req)
-            if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                let text = String(data: data, encoding: .utf8) ?? ""
-                throw OpenCodeError.httpStatus(http.statusCode, text)
-            }
-            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let choices = json["choices"] as? [[String: Any]],
-                  let first = choices.first,
-                  let msg = first["message"] as? [String: Any],
-                  let content = msg["content"] as? String else {
-                throw OpenCodeError.emptyResponse
-            }
-            return content
+            return req
 
         case .anthropicCompatible:
             let urlString = base.hasSuffix("/messages") ? base : "\(base)/messages"
@@ -438,25 +719,84 @@ public final class OpenCodeGoClient: @unchecked Sendable {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.setValue(apiKey, forHTTPHeaderField: "x-api-key")
             req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+            req.setValue(clientUserAgent, forHTTPHeaderField: "User-Agent")
+            req.setValue(sessionId, forHTTPHeaderField: "x-opencode-session")
 
+            let apiMessages = messages.map { ["role": $0.role, "content": $0.content] }
             let body: [String: Any] = [
                 "model": model,
-                "max_tokens": 800,
+                "max_tokens": 1600,
                 "system": systemPrompt,
-                "messages": [
-                    ["role": "user", "content": userPrompt]
-                ]
+                "messages": apiMessages
             ]
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
+            return req
+        }
+    }
 
-            let (data, resp) = try await session.data(for: req)
-            if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                let text = String(data: data, encoding: .utf8) ?? ""
-                throw OpenCodeError.httpStatus(http.statusCode, text)
+    private func complete(
+        settings: AppSettings,
+        apiKey: String,
+        model: String,
+        systemPrompt: String,
+        userPrompt: String
+    ) async throws -> String {
+        try await completeMessages(
+            settings: settings,
+            apiKey: apiKey,
+            model: model,
+            systemPrompt: systemPrompt,
+            messages: [AIChatMessage(role: "user", content: userPrompt)],
+            sessionId: defaultSessionId
+        )
+    }
+
+    private func completeMessages(
+        settings: AppSettings,
+        apiKey: String,
+        model: String,
+        systemPrompt: String,
+        messages: [AIChatMessage],
+        sessionId: String
+    ) async throws -> String {
+        let req = try Self.buildURLRequest(
+            settings: settings,
+            apiKey: apiKey,
+            model: model,
+            systemPrompt: systemPrompt,
+            messages: messages,
+            sessionId: sessionId
+        )
+
+        let (data, resp) = try await session.data(for: req)
+        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            let text = String(data: data, encoding: .utf8) ?? ""
+            throw OpenCodeError.httpStatus(http.statusCode, text)
+        }
+
+        switch settings.openCodeAPIStyle {
+        case .openAICompatible:
+            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let choices = json["choices"] as? [[String: Any]],
+                  let first = choices.first,
+                  let msg = first["message"] as? [String: Any] else {
+                throw OpenCodeError.emptyResponse
             }
+            if let content = (msg["content"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !content.isEmpty {
+                return content
+            }
+            if let reasoning = (msg["reasoning_content"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               reasoning.contains("{"), reasoning.contains("}") {
+                return reasoning
+            }
+            throw OpenCodeError.emptyResponse
+
+        case .anthropicCompatible:
             guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let contentArr = json["content"] as? [[String: Any]],
-                  let text = contentArr.first(where: { ($0["type"] as? String) == "text" })?["text"] as? String else {
+                  let text = contentArr.first(where: { ($0["type"] as? String) == "text" })?["text"] as? String,
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw OpenCodeError.emptyResponse
             }
             return text

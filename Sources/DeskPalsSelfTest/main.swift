@@ -31,7 +31,10 @@ struct DeskPalsSelfTest {
             ("testPetdexV216DirectionCompass", testPetdexV216DirectionCompass),
             ("testPetdexAtlasVersionInference", testPetdexAtlasVersionInference),
             ("testPetdexLocalHermesDiscovery", testPetdexLocalHermesDiscovery),
-            ("testPetdexCatalogDecodingAndSettingsBackCompat", testPetdexCatalogDecodingAndSettingsBackCompat)
+            ("testPetdexCatalogDecodingAndSettingsBackCompat", testPetdexCatalogDecodingAndSettingsBackCompat),
+            ("testOpenCodeGoRequestHeadersAndSession", testOpenCodeGoRequestHeadersAndSession),
+            ("testOpenCodeGoPlanPayloadReadyAndClarification", testOpenCodeGoPlanPayloadReadyAndClarification),
+            ("testAppSettingsDefaultOpenCodeGoEndpoint", testAppSettingsDefaultOpenCodeGoEndpoint)
         ]
 
         var passed = 0
@@ -286,5 +289,97 @@ struct DeskPalsSelfTest {
         let decodedSettings = try JSONDecoder().decode(AppSettings.self, from: Data(legacySettingsJSON.utf8))
         try assertTrue(decodedSettings.autonomousRoamingEnabled, "default roam true on backcompat")
         try assertTrue(decodedSettings.gaze16DirectionEnabled, "default gaze16 true on backcompat")
+    }
+
+    static func testOpenCodeGoRequestHeadersAndSession() throws {
+        let openAISettings = AppSettings(
+            openCodeBaseURL: "https://opencode.ai/inference/go/openai/v1/",
+            openCodeFastModel: "glm-5.3-flash",
+            openCodeAPIStyle: .openAICompatible
+        )
+        let req1 = try OpenCodeGoClient.buildURLRequest(
+            settings: openAISettings,
+            apiKey: "sk-test-123",
+            model: "glm-5.3-flash",
+            systemPrompt: "sys",
+            messages: [AIChatMessage(role: "user", content: "hi")],
+            sessionId: "sess-abc"
+        )
+        try assertEqual(req1.url?.absoluteString, "https://opencode.ai/inference/go/openai/v1/chat/completions", "openai go url")
+        try assertEqual(req1.value(forHTTPHeaderField: "User-Agent"), "DeskPals/1.0", "openai user-agent")
+        try assertEqual(req1.value(forHTTPHeaderField: "x-opencode-session"), "sess-abc", "openai session header")
+        try assertEqual(req1.value(forHTTPHeaderField: "Authorization"), "Bearer sk-test-123", "openai auth")
+
+        let anthropicSettings = AppSettings(
+            openCodeBaseURL: "https://opencode.ai/inference/go/anthropic/v1",
+            openCodeFastModel: "qwen3.8-flash",
+            openCodeAPIStyle: .anthropicCompatible
+        )
+        let req2 = try OpenCodeGoClient.buildURLRequest(
+            settings: anthropicSettings,
+            apiKey: "sk-ant-456",
+            model: "qwen3.8-flash",
+            systemPrompt: "sys",
+            messages: [AIChatMessage(role: "user", content: "hi")],
+            sessionId: "sess-xyz"
+        )
+        try assertEqual(req2.url?.absoluteString, "https://opencode.ai/inference/go/anthropic/v1/messages", "anthropic go url")
+        try assertEqual(req2.value(forHTTPHeaderField: "User-Agent"), "DeskPals/1.0", "anthropic user-agent")
+        try assertEqual(req2.value(forHTTPHeaderField: "x-opencode-session"), "sess-xyz", "anthropic session header")
+        try assertEqual(req2.value(forHTTPHeaderField: "x-api-key"), "sk-ant-456", "anthropic key")
+    }
+
+    static func testOpenCodeGoPlanPayloadReadyAndClarification() throws {
+        let clarifyJSON = """
+        {
+          "status": "needs_clarification",
+          "summary": "识别出 2 件事，其中约牙医时间未定",
+          "tasks": [
+            {"title": "交设计稿", "bucket": "scheduled", "scheduledStart": "2026-12-01T15:00:00+08:00", "priority": "high", "estimatedMinutes": 45},
+            {"title": "预约牙医", "bucket": "inbox", "priority": "medium"}
+          ],
+          "clarificationQuestions": [
+            {"question": "牙医想约在这周哪天什么时段？", "options": ["周三下午", "周五上午", "先放随手记"]}
+          ],
+          "petAck": "收到 2 件事！牙医想什么时候去呀？"
+        }
+        """
+        let clarifyPayload = try OpenCodeGoClient.decodeJSON(AITaskPlanPayload.self, from: clarifyJSON)
+        try assertEqual(clarifyPayload.status, "needs_clarification", "clarify status")
+        try assertEqual(clarifyPayload.clarificationQuestions?.count, 1, "clarify q count")
+        try assertEqual(clarifyPayload.clarificationQuestions?.first?.id, "牙医想约在这周哪天什么时段？", "fallback q id")
+        let partialDrafts = OpenCodeGoClient.mapTaskItems(clarifyPayload.tasks ?? [])
+        try assertEqual(partialDrafts.count, 2, "partial drafts count")
+        try assertTrue(partialDrafts[0].scheduledStart != nil, "parsed +08:00 timestamp")
+
+        let readyJSON = """
+        ```json
+        {
+          "status": "ready",
+          "summary": "已排好 2 项任务",
+          "tasks": [
+            {"title": "周三写周报", "bucket": "scheduled", "scheduledStart": "2026-12-02 10:00", "priority": "high", "note": "先整理关键指标"},
+            {"title": "每周三健身", "bucket": "today", "frequency": "weekly", "weekdays": [4], "priority": "medium"}
+          ],
+          "clarificationQuestions": [],
+          "petAck": "安排好啦！"
+        }
+        ```
+        """
+        let readyPayload = try OpenCodeGoClient.decodeJSON(AITaskPlanPayload.self, from: readyJSON)
+        let readyDrafts = OpenCodeGoClient.mapTaskItems(readyPayload.tasks ?? [])
+        try assertEqual(readyDrafts.count, 2, "ready drafts count")
+        try assertEqual(readyDrafts[0].note, "先整理关键指标", "draft note preserved")
+        try assertTrue(OpenCodeGoClient.parseFlexibleDate("2026-12-01T15:00:00+08:00") != nil, "iso +08:00")
+        try assertTrue(OpenCodeGoClient.parseFlexibleDate("2026-12-01T07:00:00Z") != nil, "iso Z")
+        try assertTrue(OpenCodeGoClient.parseFlexibleDate("2026-12-01 15:00") != nil, "local yyyy-MM-dd HH:mm")
+    }
+
+    static func testAppSettingsDefaultOpenCodeGoEndpoint() throws {
+        let d = AppSettings()
+        try assertEqual(d.openCodeBaseURL, "https://opencode.ai/inference/go/openai/v1", "default go base url")
+        try assertEqual(d.openCodeFastModel, "glm-5.3-flash", "default go fast model")
+        try assertEqual(d.openCodeReviewModel, "glm-5.3", "default go review model")
+        try assertTrue(!OpenCodeEndpointPreset.all.isEmpty, "presets non-empty")
     }
 }

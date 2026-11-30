@@ -10,6 +10,7 @@ public struct ParsedTaskDraft: Codable, Equatable, Sendable {
     public var estimatedMinutes: Int
     public var isHardDeadline: Bool
     public var tags: [String]
+    public var note: String?
 
     public init(
         title: String,
@@ -20,7 +21,8 @@ public struct ParsedTaskDraft: Codable, Equatable, Sendable {
         priority: TaskPriority = .medium,
         estimatedMinutes: Int = 25,
         isHardDeadline: Bool = false,
-        tags: [String] = []
+        tags: [String] = [],
+        note: String? = nil
     ) {
         self.title = title
         self.bucket = bucket
@@ -31,6 +33,7 @@ public struct ParsedTaskDraft: Codable, Equatable, Sendable {
         self.estimatedMinutes = estimatedMinutes
         self.isHardDeadline = isHardDeadline
         self.tags = tags
+        self.note = note
     }
 
     public var effectiveTargetDate: Date? {

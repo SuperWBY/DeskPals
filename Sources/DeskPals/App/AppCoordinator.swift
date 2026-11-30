@@ -108,6 +108,26 @@ final class AppCoordinator: ObservableObject {
             }
         }
 
+        if (try? store.getKV(key: "did_migrate_opencode_go_v2")) == nil {
+            try? store.setKV(key: "did_migrate_opencode_go_v2", value: "1")
+            let normalizedURL = settings.openCodeBaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+            if normalizedURL == "https://opencode.ai/zen/v1"
+                || settings.openCodeFastModel == "glm-5"
+                || settings.openCodeReviewModel == "kimi-k2.5" {
+                updateSettings {
+                    if normalizedURL == "https://opencode.ai/zen/v1" {
+                        $0.openCodeBaseURL = "https://opencode.ai/inference/go/openai/v1"
+                    }
+                    if $0.openCodeFastModel == "glm-5" {
+                        $0.openCodeFastModel = "glm-5.3-flash"
+                    }
+                    if $0.openCodeReviewModel == "kimi-k2.5" {
+                        $0.openCodeReviewModel = "glm-5.3"
+                    }
+                }
+            }
+        }
+
         if tasks.isEmpty && (try? store.getKV(key: "did_seed_welcome")) == nil {
             try? store.setKV(key: "did_seed_welcome", value: "1")
             let sampleToday = TaskItem(
@@ -332,25 +352,57 @@ final class AppCoordinator: ObservableObject {
 
     // MARK: - Task Actions & AI Flows
 
+    var hasConfiguredAPIKey: Bool {
+        guard let key = KeychainHelper.loadAPIKey()?.trimmingCharacters(in: .whitespacesAndNewlines) else {
+            return false
+        }
+        return !key.isEmpty
+    }
+
     func toggleQuickCapture() {
         todayPopover.hide()
         quickCapture.toggle()
     }
 
-    func captureTaskImmediately(rawText: String) {
-        let localParsed = LocalFallbackParser.parse(rawText)
-        var createdIds: [UUID] = []
+    func planTasksWithAI(conversation: [AIChatMessage], sessionId: String) async -> AITaskPlanResult {
+        let key = KeychainHelper.loadAPIKey()
+        return await aiClient.planTasksWithAI(
+            conversation: conversation,
+            existingTasks: tasks,
+            memories: habitMemories,
+            appContext: currentAppCategory,
+            persona: currentPersona,
+            settings: settings,
+            apiKey: key,
+            sessionId: sessionId
+        )
+    }
 
-        for draft in localParsed.drafts {
-            var ruleId: UUID?
+    func commitParsedDrafts(_ drafts: [ParsedTaskDraft], petAck: String?) {
+        let ids = persistDrafts(drafts)
+        guard !ids.isEmpty else { return }
+        reloadTasksAndLogs()
+        stateMachine.triggerOneShot(.happy, badge: "✓", duration: 1.8)
+        refreshPetSprite()
+        petPanel.canvasView.triggerSpringBounce(intensity: 0.16)
+        let ack = (petAck?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? petAck!
+            : "已为你排好 \(ids.count) 项任务啦！"
+        showQuickPetBubble(ack)
+    }
+
+    @discardableResult
+    private func persistDrafts(_ drafts: [ParsedTaskDraft]) -> [UUID] {
+        var createdIds: [UUID] = []
+        for draft in drafts {
             if var rec = draft.recurrence {
                 let taskId = UUID()
                 rec.taskTemplateId = taskId
-                ruleId = rec.id
                 try? store.upsertRecurrenceRule(rec)
                 let task = TaskItem(
                     id: taskId,
                     title: draft.title,
+                    notes: draft.note ?? "",
                     bucket: draft.bucket,
                     status: .todo,
                     priority: draft.priority,
@@ -358,7 +410,7 @@ final class AppCoordinator: ObservableObject {
                     scheduledStart: draft.scheduledStart,
                     estimatedMinutes: draft.estimatedMinutes,
                     isHardDeadline: draft.isHardDeadline,
-                    recurrenceRuleId: ruleId,
+                    recurrenceRuleId: rec.id,
                     tags: draft.tags
                 )
                 try? store.upsertTask(task)
@@ -366,6 +418,7 @@ final class AppCoordinator: ObservableObject {
             } else {
                 let task = TaskItem(
                     title: draft.title,
+                    notes: draft.note ?? "",
                     bucket: draft.bucket,
                     status: .todo,
                     priority: draft.priority,
@@ -379,6 +432,12 @@ final class AppCoordinator: ObservableObject {
                 createdIds.append(task.id)
             }
         }
+        return createdIds
+    }
+
+    func captureTaskImmediately(rawText: String) {
+        let localParsed = LocalFallbackParser.parse(rawText)
+        let createdIds = persistDrafts(localParsed.drafts)
 
         reloadTasksAndLogs()
         stateMachine.triggerOneShot(.happy, badge: "✓", duration: 1.5)
@@ -401,6 +460,9 @@ final class AppCoordinator: ObservableObject {
                           var existing = self.tasks.first(where: { $0.id == targetId }),
                           existing.status == .todo else { return }
                     existing.title = firstDraft.title
+                    if let note = firstDraft.note, !note.isEmpty {
+                        existing.notes = note
+                    }
                     existing.bucket = firstDraft.bucket
                     existing.dueAt = firstDraft.dueAt
                     existing.scheduledStart = firstDraft.scheduledStart

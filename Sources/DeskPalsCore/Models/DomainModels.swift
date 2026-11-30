@@ -400,6 +400,58 @@ public enum OpenCodeAPIStyle: String, Codable, CaseIterable, Sendable {
     }
 }
 
+public struct OpenCodeEndpointPreset: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let label: String
+    public let apiStyle: OpenCodeAPIStyle
+    public let baseURL: String
+    public let fastModel: String
+    public let reviewModel: String
+
+    public init(
+        id: String,
+        label: String,
+        apiStyle: OpenCodeAPIStyle,
+        baseURL: String,
+        fastModel: String,
+        reviewModel: String
+    ) {
+        self.id = id
+        self.label = label
+        self.apiStyle = apiStyle
+        self.baseURL = baseURL
+        self.fastModel = fastModel
+        self.reviewModel = reviewModel
+    }
+
+    public static let all: [OpenCodeEndpointPreset] = [
+        OpenCodeEndpointPreset(
+            id: "go_openai",
+            label: "OpenCode Go (OpenAI)",
+            apiStyle: .openAICompatible,
+            baseURL: "https://opencode.ai/inference/go/openai/v1",
+            fastModel: "glm-5.3-flash",
+            reviewModel: "glm-5.3"
+        ),
+        OpenCodeEndpointPreset(
+            id: "go_anthropic",
+            label: "OpenCode Go (Anthropic)",
+            apiStyle: .anthropicCompatible,
+            baseURL: "https://opencode.ai/inference/go/anthropic/v1",
+            fastModel: "qwen3.8-flash",
+            reviewModel: "claude-haiku-5-5"
+        ),
+        OpenCodeEndpointPreset(
+            id: "zen_payg",
+            label: "OpenCode 按量计费",
+            apiStyle: .openAICompatible,
+            baseURL: "https://opencode.ai/zen/v1",
+            fastModel: "glm-5.3-flash",
+            reviewModel: "glm-5.3"
+        )
+    ]
+}
+
 public struct AppSettings: Codable, Equatable, Sendable {
     public var selectedPetId: String
     public var petScale: Double
@@ -446,9 +498,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         eveningReviewHour: Int = 21,
         eveningReviewMinute: Int = 0,
         maxNudgeDelayMinutes: Int = 10,
-        openCodeBaseURL: String = "https://opencode.ai/zen/v1",
-        openCodeFastModel: String = "glm-5",
-        openCodeReviewModel: String = "kimi-k2.5",
+        openCodeBaseURL: String = "https://opencode.ai/inference/go/openai/v1",
+        openCodeFastModel: String = "glm-5.3-flash",
+        openCodeReviewModel: String = "glm-5.3",
         openCodeAPIStyle: OpenCodeAPIStyle = .openAICompatible,
         hotkeyKeyCode: UInt32 = 40, // kVK_ANSI_K (⌥ + K)
         hotkeyModifiers: UInt32 = 2048, // optionKey (0x0800)
