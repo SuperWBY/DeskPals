@@ -134,23 +134,53 @@ public enum LocalFallbackParser {
         )
     }
 
-    public static func offlineReminderCopy(for taskTitle: String, minutesLeft: Int?, persona: PersonaPresetType) -> String {
-        let timeHint: String
+    public static func offlineReminderCopy(
+        for taskTitle: String,
+        minutesLeft: Int?,
+        persona: PersonaPresetType,
+        appContext: AppContextCategory = .idle
+    ) -> String {
+        let soonText: String
         if let m = minutesLeft {
-            timeHint = m <= 0 ? "时间到啦" : "还有 \(m) 分钟"
+            if m <= 0 {
+                soonText = "差不多就是现在啦"
+            } else if m <= 5 {
+                soonText = "还有 \(m) 分钟就到点了"
+            } else {
+                soonText = "过一会儿（约 \(m) 分钟后）"
+            }
         } else {
-            timeHint = "差不多该看看啦"
+            soonText = "看你忙完这一段的时候"
+        }
+
+        let contextLead: String
+        switch appContext {
+        case .coding:
+            contextLead = "写代码好专注呀～"
+        case .writing:
+            contextLead = "写东西辛苦啦，"
+        case .browser:
+            contextLead = "逛完这一会儿，"
+        case .media:
+            contextLead = "歇完这一小会儿，"
+        case .chat:
+            contextLead = "聊完手头这句，"
+        case .meeting, .idle:
+            contextLead = "轻声戳戳你，"
         }
 
         switch persona {
         case .gentle:
-            return "忙完手头这小段记得歇一口气，\(timeHint)：「\(taskTitle)」。"
+            if minutesLeft == nil || (minutesLeft ?? 0) > 5 {
+                return "\(contextLead)记着还有「\(taskTitle)」这件小事，\(soonText)再动手也不迟～"
+            }
+            return "\(contextLead)「\(taskTitle)」\(soonText)，我陪你慢慢开始吧。"
         case .energetic:
-            return "冲鸭！\(timeHint)，我们一起把「\(taskTitle)」拿下！"
+            return "\(contextLead)「\(taskTitle)」\(soonText)！我们一起把它拿下～"
         case .sharp:
-            return "别装看不见，\(timeHint)——「\(taskTitle)」该动起来了。"
+            return "\(contextLead)「\(taskTitle)」\(soonText)，别等拖着难受哦。"
         case .minimal, .custom:
-            return "提醒（\(timeHint)）：\(taskTitle)"
+            return "\(contextLead)顺手提一下「\(taskTitle)」（\(soonText)）。"
         }
     }
 

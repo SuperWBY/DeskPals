@@ -15,13 +15,12 @@ struct AIReviewView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                // Header actions
                 HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("OpenCode Go AI 副驾 · 复盘与本地习惯记忆")
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("回顾与个人习惯")
                             .font(.system(size: 16, weight: .bold))
                             .foregroundColor(palette.primaryText)
-                        Text("AI 只提出建议，所有任务修改由你确认；记忆完全存放在本机，可随时编辑或删除。")
+                        Text("所有记录保存在本机，AI 仅在你点击时帮你总结近况。")
                             .font(.system(size: 12))
                             .foregroundColor(palette.secondaryText)
                     }
@@ -39,18 +38,17 @@ struct AIReviewView: View {
                         if isGeneratingReview {
                             ProgressView().controlSize(.small)
                         } else {
-                            Label("生成本周 AI 复盘", systemImage: "sparkles")
+                            Label("生成本周总结", systemImage: "sparkles")
                         }
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(palette.accent)
                 }
 
-                // Weekly Review Output Card
                 if let rev = reviewResult {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("本周复盘总结")
-                            .font(.system(size: 14, weight: .bold))
+                        Text("本周回顾")
+                            .font(.system(size: 14, weight: .semibold))
                             .foregroundColor(palette.primaryText)
                         Text(rev.summary)
                             .font(.system(size: 13))
@@ -60,16 +58,16 @@ struct AIReviewView: View {
                                 .font(.system(size: 12))
                                 .foregroundColor(palette.success)
                         }
-                        Text("卡点观察：\(rev.bottleneck)")
+                        Text("观察：\(rev.bottleneck)")
                             .font(.system(size: 12))
                             .foregroundColor(palette.accent)
-                        Text("下周建议：\(rev.nextWeekAdvice)")
+                        Text("建议：\(rev.nextWeekAdvice)")
                             .font(.system(size: 12))
                             .foregroundColor(palette.secondaryText)
 
                         if !rev.memoryCandidates.isEmpty {
                             Divider().overlay(palette.border)
-                            Text("建议记入本地习惯（点击采纳）：")
+                            Text("可以顺手记住的习惯（点击保留）：")
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundColor(palette.secondaryText)
                             ForEach(rev.memoryCandidates, id: \.content) { cand in
@@ -78,45 +76,50 @@ struct AIReviewView: View {
                                         .font(.system(size: 12))
                                         .foregroundColor(palette.primaryText)
                                     Spacer()
-                                    Button("记住这条") {
+                                    ApplePillButton(
+                                        title: "记住这条",
+                                        textColor: palette.accent,
+                                        fill: palette.accent.opacity(0.14),
+                                        hoverFill: palette.accent.opacity(0.24)
+                                    ) {
                                         let cat = MemoryCategory(rawValue: cand.category ?? "preference") ?? .preference
                                         coordinator.addHabitMemory(category: cat, content: cand.content, confidence: cand.confidence ?? 0.8)
                                     }
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundColor(palette.accent)
-                                    .buttonStyle(.plain)
                                 }
                             }
                         }
                     }
-                    .padding(14)
-                    .background(RoundedRectangle(cornerRadius: 12).fill(palette.cardBackground))
-                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(palette.border, lineWidth: 1))
+                    .padding(16)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.cardBackground))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(palette.border, lineWidth: 0.8))
                 }
 
-                // Co-Pilot Pending Proposals
+                // Stalled Task Suggestions
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        Text("AI 副驾待确认提议")
-                            .font(.system(size: 14, weight: .bold))
+                        Text("拆分建议")
+                            .font(.system(size: 14, weight: .semibold))
                             .foregroundColor(palette.primaryText)
                         Spacer()
-                        Button("扫描卡壳任务") {
+                        ApplePillButton(
+                            title: "看看有没有拖延事项",
+                            textColor: palette.accent,
+                            fill: palette.accent.opacity(0.12),
+                            hoverFill: palette.accent.opacity(0.22)
+                        ) {
                             coordinator.analyzeStalledTasksNow()
                         }
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundColor(palette.accent)
-                        .buttonStyle(.plain)
                     }
 
                     let pending = coordinator.proposals.filter { $0.status == .pending }
                     if pending.isEmpty {
-                        Text("目前没有待确认提议。如果某个任务连续顺延 2 次以上，宠物会主动提议帮你拆成小步。")
+                        Text("暂无待处理建议。如果有件事顺延好几次，我可以帮你拆成轻松的小步。")
                             .font(.system(size: 12))
                             .foregroundColor(palette.secondaryText)
-                            .padding(10)
+                            .padding(12)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(RoundedRectangle(cornerRadius: 10).fill(palette.cardBackground))
+                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(palette.cardBackground))
+                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(palette.border, lineWidth: 0.8))
                     } else {
                         ForEach(pending) { prop in
                             VStack(alignment: .leading, spacing: 8) {
@@ -128,27 +131,36 @@ struct AIReviewView: View {
                                         .font(.system(size: 12))
                                         .foregroundColor(palette.secondaryText)
                                 }
-                                HStack(spacing: 12) {
-                                    Button("采纳并创建子步骤") { coordinator.acceptProposal(prop) }
-                                        .buttonStyle(.borderedProminent)
-                                        .tint(palette.success)
-                                        .controlSize(.small)
-                                    Button("忽略") { coordinator.dismissProposal(prop) }
-                                        .buttonStyle(.bordered)
-                                        .controlSize(.small)
+                                HStack(spacing: 10) {
+                                    ApplePillButton(
+                                        title: "采纳并拆分",
+                                        textColor: .white,
+                                        fill: palette.success,
+                                        hoverFill: palette.success.opacity(0.86)
+                                    ) {
+                                        coordinator.acceptProposal(prop)
+                                    }
+                                    ApplePillButton(
+                                        title: "先不用",
+                                        textColor: palette.secondaryText,
+                                        fill: palette.selectedFill,
+                                        hoverFill: palette.hoverFill
+                                    ) {
+                                        coordinator.dismissProposal(prop)
+                                    }
                                 }
                             }
                             .padding(12)
-                            .background(RoundedRectangle(cornerRadius: 10).fill(palette.cardBackground))
-                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.border, lineWidth: 0.8))
+                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(palette.cardBackground))
+                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(palette.border, lineWidth: 0.8))
                         }
                     }
                 }
 
                 // Local Habit Memories
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("轻度本地习惯记忆（\(coordinator.habitMemories.count)）")
-                        .font(.system(size: 14, weight: .bold))
+                    Text("我的个人偏好（\(coordinator.habitMemories.count)）")
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundColor(palette.primaryText)
 
                     HStack(spacing: 8) {
@@ -159,10 +171,17 @@ struct AIReviewView: View {
                         }
                         .frame(width: 110)
 
-                        TextField("手动添加一条习惯偏好（如：上午 10-12 点适合写核心代码）", text: $newMemoryText)
+                        TextField("例如：上午 10-12 点适合做重要工作", text: $newMemoryText)
                             .textFieldStyle(.roundedBorder)
 
-                        Button("添加") {
+                        ApplePillButton(
+                            title: "添加",
+                            textColor: .white,
+                            fill: palette.accent,
+                            hoverFill: palette.accent.opacity(0.86),
+                            horizontalPadding: 12,
+                            verticalPadding: 6
+                        ) {
                             let txt = newMemoryText.trimmingCharacters(in: .whitespacesAndNewlines)
                             guard !txt.isEmpty else { return }
                             coordinator.addHabitMemory(category: newMemoryCategory, content: txt)
@@ -181,9 +200,9 @@ struct AIReviewView: View {
                             Text(mem.category.displayName)
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundColor(palette.accent)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(RoundedRectangle(cornerRadius: 5).fill(palette.accent.opacity(0.12)))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(RoundedRectangle(cornerRadius: 6).fill(palette.accent.opacity(0.12)))
 
                             Text(mem.content)
                                 .font(.system(size: 12.5))
@@ -191,21 +210,24 @@ struct AIReviewView: View {
 
                             Spacer()
 
-                            Button {
+                            AppleIconButton(
+                                systemName: "trash",
+                                tint: palette.secondaryText,
+                                hoverFill: palette.selectedFill,
+                                iconSize: 12,
+                                buttonSize: 28,
+                                helpText: "删除"
+                            ) {
                                 coordinator.deleteHabitMemory(mem)
-                            } label: {
-                                Image(systemName: "trash")
-                                    .foregroundColor(palette.secondaryText)
                             }
-                            .buttonStyle(.plain)
                         }
                         .padding(10)
-                        .background(RoundedRectangle(cornerRadius: 9).fill(palette.cardBackground))
-                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(palette.border, lineWidth: 0.7))
+                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(palette.cardBackground))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(palette.border, lineWidth: 0.7))
                     }
                 }
             }
-            .padding(20)
+            .padding(22)
         }
     }
 }

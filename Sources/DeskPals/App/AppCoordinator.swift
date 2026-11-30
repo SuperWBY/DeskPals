@@ -22,6 +22,11 @@ final class AppCoordinator: ObservableObject {
     @Published var currentAppCategory: AppContextCategory = .idle
     @Published var focusSecondsRemaining: Int = 0
     @Published var selectedMainTab: MainWindowTab = .tasks
+    @Published var captureSession: QuickCaptureDraftSession = .empty()
+    @Published var feishuMetaByTaskId: [UUID: FeishuExternalMeta] = [:]
+    @Published var isSyncingFeishu: Bool = false
+    @Published var feishuStatusText: String = "未同步"
+    @Published var feishuLastSyncedAt: Date?
 
     let store: SQLiteStore
     private let packLoader = PetPackLoader()
@@ -29,6 +34,7 @@ final class AppCoordinator: ObservableObject {
     private let stateMachine = PetStateMachine()
     private let aiClient = OpenCodeGoClient()
     private let reminderEngine = ReminderEngine()
+    private let feishuSync = FeishuSyncService()
 
     private let appObserver = FrontmostAppObserver()
     private let windowTracker = WindowTracker()
@@ -47,7 +53,9 @@ final class AppCoordinator: ObservableObject {
     private var mainWindow: NSWindow?
 
     private var tickTimer: Timer?
+    private var feishuSyncTimer: Timer?
     private var focusTimer: Timer?
+    private var contextDebounceWorkItem: DispatchWorkItem?
     private var isFullscreenWindowActive = false
     private var appJustSwitchedFlag = false
 
@@ -97,6 +105,25 @@ final class AppCoordinator: ObservableObject {
         habitMemories = (try? store.fetchHabitMemories()) ?? []
         proposals = (try? store.fetchProposals()) ?? []
         personas = (try? store.fetchPersonas()) ?? PersonaConfig.defaults
+        if let draftJSON = try? store.getKV(key: "quick_capture_draft_v1"),
+           let draftData = draftJSON.data(using: .utf8),
+           let loadedDraft = try? JSONDecoder().decode(QuickCaptureDraftSession.self, from: draftData) {
+            captureSession = loadedDraft
+        } else {
+            captureSession = .empty()
+        }
+
+        if let feishuJSON = try? store.getKV(key: "feishu_meta_index_v1"),
+           let feishuData = feishuJSON.data(using: .utf8),
+           let loadedFeishu = try? JSONDecoder().decode([String: FeishuExternalMeta].self, from: feishuData) {
+            var map: [UUID: FeishuExternalMeta] = [:]
+            for (k, v) in loadedFeishu {
+                if let uuid = UUID(uuidString: k) {
+                    map[uuid] = v
+                }
+            }
+            feishuMetaByTaskId = map
+        }
 
         if (try? store.getKV(key: "did_migrate_hotkey_opt_k")) == nil {
             try? store.setKV(key: "did_migrate_hotkey_opt_k", value: "1")
@@ -210,11 +237,11 @@ final class AppCoordinator: ObservableObject {
 
         canvas.onRapidPoke = { [weak self] in
             guard let self else { return }
-            self.stateMachine.triggerOneShot(.poke, badge: "❗", duration: 1.8)
+            self.stateMachine.triggerOneShot(.poke, badge: nil, duration: 1.2)
             self.refreshPetSprite()
             let line = self.currentPersona.presetType == .sharp
-                ? "别戳啦！有这手速快去勾掉一条任务！"
-                : "哎呀！吓我一跳～要加新任务吗？"
+                ? "别戳啦，怪痒的～"
+                : "哎呀，被戳痒啦～"
             self.showQuickPetBubble(line)
         }
 
@@ -276,6 +303,14 @@ final class AppCoordinator: ObservableObject {
         bubblePanel.onComplete = { [weak self] task in
             self?.completeTask(task, source: "bubble")
         }
+        bubblePanel.onResumeDraft = { [weak self] in
+            self?.quickCapture.show()
+        }
+        bubblePanel.onDismiss = { [weak self] in
+            self?.stateMachine.setUrgentReminding(false)
+            self?.stateMachine.setGentleReminding(false)
+            self?.refreshPetSprite()
+        }
     }
 
     private func startObservers() {
@@ -283,29 +318,42 @@ final class AppCoordinator: ObservableObject {
 
         appObserver.onContextChanged = { [weak self] ctx, spaceChanged in
             guard let self else { return }
-            self.currentAppCategory = ctx.category
-            self.appJustSwitchedFlag = true
-            let winInfo = self.windowTracker.activeWindowInfo(for: ctx.pid)
-            self.lastTrackedWindowInfo = winInfo
-            self.isFullscreenWindowActive = winInfo?.isFullscreen ?? false
+            self.contextDebounceWorkItem?.cancel()
 
-            let size = self.currentPetDisplaySize()
-            let placement = self.anchorCoordinator.computePlacement(
-                petSize: size,
-                settings: self.settings,
-                windowInfo: winInfo
-            )
-            if !self.settings.isPinned {
-                if spaceChanged {
-                    self.locomotion.cancel()
-                    self.petPanel.move(to: placement.origin, animated: false)
-                    self.locomotion.syncCurrentOrigin(placement.origin)
-                } else {
-                    self.locomotion.transition(from: self.petPanel.panel.frame.origin, to: placement.origin)
+            let applyBlock = { [weak self] in
+                guard let self else { return }
+                self.currentAppCategory = ctx.category
+                self.appJustSwitchedFlag = true
+                let winInfo = self.windowTracker.activeWindowInfo(for: ctx.pid)
+                self.lastTrackedWindowInfo = winInfo
+                self.isFullscreenWindowActive = winInfo?.isFullscreen ?? false
+
+                let size = self.currentPetDisplaySize()
+                let placement = self.anchorCoordinator.computePlacement(
+                    petSize: size,
+                    settings: self.settings,
+                    windowInfo: winInfo
+                )
+                if !self.settings.isPinned {
+                    if spaceChanged {
+                        self.locomotion.cancel()
+                        self.petPanel.move(to: placement.origin, animated: false)
+                        self.locomotion.syncCurrentOrigin(placement.origin)
+                    } else {
+                        self.locomotion.transition(from: self.petPanel.panel.frame.origin, to: placement.origin)
+                    }
                 }
+                self.stateMachine.setContext(appCategory: ctx.category, anchor: placement.mode)
+                self.refreshPetSprite()
             }
-            self.stateMachine.setContext(appCategory: ctx.category, anchor: placement.mode)
-            self.refreshPetSprite()
+
+            if spaceChanged {
+                applyBlock()
+            } else {
+                let item = DispatchWorkItem(block: applyBlock)
+                self.contextDebounceWorkItem = item
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: item)
+            }
         }
         appObserver.start()
 
@@ -317,6 +365,7 @@ final class AppCoordinator: ObservableObject {
                   !isDND,
                   !self.isFullscreenWindowActive,
                   self.currentAppCategory != .meeting,
+                  self.idleDetector.secondsSinceLastKeyOrMouseInput() >= 5.0,
                   !self.stateMachine.isDragging,
                   !self.stateMachine.isHovering else {
                 return nil
@@ -348,6 +397,18 @@ final class AppCoordinator: ObservableObject {
                 self?.evaluateRemindersAndOverload()
             }
         }
+
+        feishuSyncTimer = Timer.scheduledTimer(withTimeInterval: 300.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                await self?.syncFeishuNow(silent: true)
+            }
+        }
+
+        if settings.feishuSyncEnabled {
+            Task { @MainActor [weak self] in
+                await self?.syncFeishuNow(silent: true)
+            }
+        }
     }
 
     // MARK: - Task Actions & AI Flows
@@ -357,6 +418,23 @@ final class AppCoordinator: ObservableObject {
             return false
         }
         return !key.isEmpty
+    }
+
+    func saveCaptureSession(_ session: QuickCaptureDraftSession) {
+        captureSession = session
+        if let data = try? JSONEncoder().encode(session),
+           let json = String(data: data, encoding: .utf8) {
+            try? store.setKV(key: "quick_capture_draft_v1", value: json)
+        }
+    }
+
+    func clearCaptureSession() {
+        saveCaptureSession(.empty())
+    }
+
+    func openQuickCapture() {
+        todayPopover.hide()
+        quickCapture.show()
     }
 
     func toggleQuickCapture() {
@@ -488,11 +566,87 @@ final class AppCoordinator: ObservableObject {
         refreshPetSprite()
         petPanel.canvasView.triggerSpringBounce(intensity: 0.2)
 
+        if let meta = feishuMetaByTaskId[task.id], meta.kind == .task {
+            let guid = meta.externalId
+            Task {
+                _ = await self.feishuSync.completeFeishuTask(guid: guid)
+            }
+        }
+
         let remainingToday = tasks.filter { ($0.status == .todo || $0.status == .inProgress) && $0.bucket == .today }.count
         if remainingToday == 0 {
-            showQuickPetBubble("太棒了！今日必做全部清零，好好歇会儿～")
+            showQuickPetBubble("太棒了！今日安排全部清零，好好歇会儿～")
         } else {
             showQuickPetBubble("搞定「\(task.title)」！还剩 \(remainingToday) 件～")
+        }
+    }
+
+    func openFeishuLink(for task: TaskItem) {
+        guard let meta = feishuMetaByTaskId[task.id] else { return }
+        let raw = meta.meetingURL ?? meta.appLink
+        if let raw, let url = URL(string: raw) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func syncFeishuNow(silent: Bool = false) async {
+        guard settings.feishuSyncEnabled, !isSyncingFeishu else { return }
+        isSyncingFeishu = true
+        defer { isSyncingFeishu = false }
+
+        let result = await feishuSync.syncAll(daysAhead: 7)
+        if result.isConnected {
+            let existingById = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0) })
+            var activeMeta: [UUID: FeishuExternalMeta] = [:]
+
+            for synced in result.items {
+                activeMeta[synced.id] = synced.meta
+                var mergedTask = synced.task
+                if let prev = existingById[synced.id] {
+                    if prev.status == .done {
+                        mergedTask.status = .done
+                        mergedTask.completedAt = prev.completedAt
+                    }
+                    mergedTask.deferCount = prev.deferCount
+                }
+                try? store.upsertTask(mergedTask)
+            }
+
+            // Reconcile previously synced Feishu items that disappeared upstream
+            let activeIds = Set(activeMeta.keys)
+            for (oldId, oldMeta) in feishuMetaByTaskId where !activeIds.contains(oldId) {
+                if var prev = existingById[oldId], prev.status == .todo || prev.status == .inProgress {
+                    switch oldMeta.kind {
+                    case .task:
+                        try? store.markTaskCompleted(prev, source: "feishu_sync")
+                    case .calendarEvent:
+                        prev.status = .archived
+                        try? store.upsertTask(prev)
+                    }
+                }
+            }
+
+            feishuMetaByTaskId = activeMeta
+            var encodedMeta: [String: FeishuExternalMeta] = [:]
+            for (k, v) in activeMeta {
+                encodedMeta[k.uuidString] = v
+            }
+            if let data = try? JSONEncoder().encode(encodedMeta),
+               let json = String(data: data, encoding: .utf8) {
+                try? store.setKV(key: "feishu_meta_index_v1", value: json)
+            }
+
+            reloadTasksAndLogs()
+            feishuLastSyncedAt = result.syncedAt
+            feishuStatusText = "已同步 \(result.calendarCount) 个日程 · \(result.taskCount) 个飞书任务"
+            if !silent {
+                showQuickPetBubble("飞书日程已同步好啦，今天和这周的会我都帮你记着～")
+            }
+        } else {
+            feishuStatusText = result.errorMessage ?? "未检测到飞书登录态"
+            if !silent {
+                showQuickPetBubble(feishuStatusText)
+            }
         }
     }
 
@@ -692,6 +846,7 @@ final class AppCoordinator: ObservableObject {
             settings: settings,
             persona: currentPersona,
             env: env,
+            appContext: currentAppCategory,
             now: now
         )
 
@@ -705,13 +860,35 @@ final class AppCoordinator: ObservableObject {
             bubblePanel.showBubble(
                 message: first.event.message,
                 task: first.task,
+                mode: first.task != nil ? .taskReminder : .casual,
                 nearPetFrame: petPanel.panel.frame,
                 theme: settings.themeMode,
-                autoDismissSeconds: first.isUrgent ? 14.0 : 8.0
+                autoDismissSeconds: first.isUrgent ? 14.0 : 9.0
             )
             if first.isUrgent {
                 sendSystemNotificationFallback(title: currentPet?.manifest.name ?? "DeskPals", body: first.event.message)
             }
+        } else if captureSession.hasUnfinishedContent,
+                  captureSession.remindedUnfinishedAt == nil,
+                  !quickCapture.isVisible,
+                  now.timeIntervalSince(captureSession.updatedAt) >= 12 * 60,
+                  !isDND,
+                  !isFullscreenWindowActive,
+                  currentAppCategory != .meeting,
+                  env.secondsSinceLastInput >= 4.0 {
+            var updated = captureSession
+            updated.remindedUnfinishedAt = now
+            saveCaptureSession(updated)
+            stateMachine.setGentleReminding(true)
+            refreshPetSprite()
+            bubblePanel.showBubble(
+                message: "对了，你刚才记到一半的「\(updated.shortPreviewSnippet)」我还帮你留着呢，有空接着说完～",
+                task: nil,
+                mode: .unfinishedDraft,
+                nearPetFrame: petPanel.panel.frame,
+                theme: settings.themeMode,
+                autoDismissSeconds: 11.0
+            )
         }
     }
 
@@ -876,6 +1053,14 @@ final class AppCoordinator: ObservableObject {
         mutate(&copy)
         settings = copy
         try? store.saveSettings(copy)
+        applyAppearanceToWindows()
+    }
+
+    private func applyAppearanceToWindows() {
+        let appearance = ThemePalette.nsAppearance(for: settings.themeMode)
+        mainWindow?.appearance = appearance
+        quickCapture.applyAppearance(settings.themeMode)
+        todayPopover.applyAppearance(settings.themeMode)
     }
 
     func updateGlobalHotkey(keyCode: UInt32, modifiers: UInt32) {
@@ -903,12 +1088,16 @@ final class AppCoordinator: ObservableObject {
                 backing: .buffered,
                 defer: false
             )
-            win.title = "DeskPals 工作台"
+            win.title = "DeskPals"
+            win.toolbarStyle = .unified
+            win.backgroundColor = .windowBackgroundColor
+            win.appearance = ThemePalette.nsAppearance(for: settings.themeMode)
             win.center()
             win.isReleasedWhenClosed = false
             win.contentView = NSHostingView(rootView: root)
             self.mainWindow = win
         }
+        applyAppearanceToWindows()
         NSApp.activate(ignoringOtherApps: true)
         mainWindow?.makeKeyAndOrderFront(nil)
     }

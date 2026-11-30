@@ -65,27 +65,57 @@ public enum PetdexAtlasLayout {
         return 9
     }
 
-    /// Maps DeskPals animation states onto the 9 core Petdex sprite rows (0..8).
+    /// Maps DeskPals animation states onto the 9 core Petdex sprite rows (0..8),
+    /// tuned for calm, situation-aware companion behavior (no frantic running or crying on normal tasks).
     public static func rowAndFPS(for state: PetAnimationState) -> (row: Int, fps: Double, loop: Bool) {
         switch state {
-        case .idle, .sitEdge, .peekSide:
-            return (0, 7.0, true)   // idle
+        case .idle, .peekSide:
+            return (0, 4.5, true)   // calm breathing / gentle blink
+        case .sitEdge:
+            return (0, 4.0, true)   // relaxed edge perch
         case .walkRight, .walk:
-            return (1, 12.0, true)  // running-right
+            return (1, 10.0, true)  // stroll right
         case .walkLeft:
-            return (2, 12.0, true)  // running-left
+            return (2, 10.0, true)  // stroll left
         case .hover:
-            return (3, 8.0, true)   // waving
+            return (3, 6.5, false)  // warm single wave on hover
+        case .remind:
+            return (3, 5.5, true)   // friendly waving to get attention (never crying!)
         case .happy, .jump:
-            return (4, 10.0, false) // jumping
-        case .remind, .poke, .drag:
-            return (5, 10.0, state != .poke) // failed / alert / wiggle
+            return (4, 8.5, false)  // joyful hop
+        case .drag:
+            return (4, 4.5, false)  // playful lifted pose
+        case .poke:
+            return (5, 6.0, false)  // brief cute pout only when rapidly poked
         case .sleep, .media:
-            return (6, 6.0, true)   // waiting
+            return (6, 3.2, true)   // peaceful resting / sleepy
+        case .writing:
+            return (6, 4.0, true)   // quiet peaceful company while writing
+        case .coding, .browser:
+            return (8, 4.5, true)   // thoughtful / curious companion
+        }
+    }
+
+    /// Natural stillness hold between loop cycles so the pet breathes and rests like a real pet
+    /// instead of looping non-stop like a hyperactive GIF.
+    public static func restHoldRange(for state: PetAnimationState) -> ClosedRange<TimeInterval>? {
+        switch state {
+        case .idle, .peekSide:
+            return 2.8...5.2
+        case .sitEdge:
+            return 3.8...6.5
         case .coding:
-            return (7, 9.0, true)   // running (active work)
-        case .writing, .browser:
-            return (8, 8.0, true)   // review
+            return 3.5...6.0
+        case .writing:
+            return 4.0...6.5
+        case .browser:
+            return 3.2...5.5
+        case .media, .sleep:
+            return 5.0...8.5
+        case .remind:
+            return 2.4...3.6
+        case .walk, .walkLeft, .walkRight, .jump, .happy, .hover, .drag, .poke:
+            return nil
         }
     }
 

@@ -3,8 +3,8 @@ import DeskPalsCore
 import SwiftUI
 
 private enum PetLibrarySubTab: String, CaseIterable {
-    case installed = "已安装宠物"
-    case petdexOnline = "Petdex 在线库 (5,340+)"
+    case installed = "我的宠物"
+    case petdexOnline = "发现更多"
 }
 
 struct PetLibraryView: View {
@@ -26,7 +26,6 @@ struct PetLibraryView: View {
             $0.manifest.name.lowercased().contains(q)
                 || $0.manifest.id.lowercased().contains(q)
                 || $0.manifest.description.lowercased().contains(q)
-                || $0.sourceLabel.lowercased().contains(q)
         }
     }
 
@@ -40,20 +39,17 @@ struct PetLibraryView: View {
 
     private let actionButtons: [(PetAnimationState, String)] = [
         (.idle, "待机"),
-        (.walkRight, "向右跑"),
-        (.walkLeft, "向左跑"),
-        (.hover, "挥手"),
-        (.jump, "跳跃"),
-        (.coding, "忙干活"),
-        (.writing, "思考"),
-        (.sleep, "打盹"),
-        (.remind, "提醒/慌")
+        (.walkRight, "向右走"),
+        (.walkLeft, "向左走"),
+        (.hover, "招手"),
+        (.jump, "开心跳"),
+        (.coding, "陪工作"),
+        (.sleep, "打盹")
     ]
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                // Sub-tab switcher
+            VStack(alignment: .leading, spacing: 18) {
                 Picker("", selection: $subTab) {
                     ForEach(PetLibrarySubTab.allCases, id: \.self) { t in
                         Text(t.rawValue).tag(t)
@@ -73,101 +69,120 @@ struct PetLibraryView: View {
                 }
 
                 // Live Action Tester & Size Control
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("动作试播与体型调节（当前：\(coordinator.currentPet?.manifest.name ?? "-")）")
-                        .font(.system(size: 13.5, weight: .bold))
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("动作预览与大小（当前：\(coordinator.currentPet?.manifest.name ?? "-")）")
+                        .font(.system(size: 13.5, weight: .semibold))
                         .foregroundColor(palette.primaryText)
 
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
+                        HStack(spacing: 8) {
                             ForEach(actionButtons, id: \.0) { state, title in
-                                Button(title) {
+                                ApplePillButton(
+                                    title: title,
+                                    textColor: palette.primaryText,
+                                    fill: palette.selectedFill,
+                                    hoverFill: palette.hoverFill
+                                ) {
                                     coordinator.previewPetAction(state)
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
                             }
-                            Button("恢复自动") {
+                            ApplePillButton(
+                                title: "恢复自动",
+                                textColor: .white,
+                                fill: palette.accent,
+                                hoverFill: palette.accent.opacity(0.86)
+                            ) {
                                 coordinator.previewPetAction(nil)
                             }
-                            .buttonStyle(.borderedProminent)
-                            .tint(palette.accent)
-                            .controlSize(.small)
                         }
                     }
 
-                    HStack(spacing: 12) {
+                    HStack(spacing: 10) {
                         Text("宠物大小")
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundColor(palette.primaryText)
-                        Button("S") { coordinator.setPetScale(0.75) }.buttonStyle(.bordered).controlSize(.small)
-                        Button("M") { coordinator.setPetScale(1.0) }.buttonStyle(.bordered).controlSize(.small)
-                        Button("L") { coordinator.setPetScale(1.4) }.buttonStyle(.bordered).controlSize(.small)
+                        ApplePillButton(title: "小", textColor: palette.primaryText, fill: palette.selectedFill, hoverFill: palette.hoverFill) {
+                            coordinator.setPetScale(0.75)
+                        }
+                        ApplePillButton(title: "中", textColor: palette.primaryText, fill: palette.selectedFill, hoverFill: palette.hoverFill) {
+                            coordinator.setPetScale(1.0)
+                        }
+                        ApplePillButton(title: "大", textColor: palette.primaryText, fill: palette.selectedFill, hoverFill: palette.hoverFill) {
+                            coordinator.setPetScale(1.35)
+                        }
                         Slider(
                             value: Binding(
                                 get: { coordinator.settings.petScale },
                                 set: { coordinator.setPetScale($0) }
                             ),
-                            in: 0.5...2.0
+                            in: 0.5...1.8
                         )
                         Text("\(Int(coordinator.settings.petScale * 100))%")
-                            .font(.system(size: 12, design: .monospaced))
+                            .font(.system(size: 11.5, design: .monospaced))
                             .foregroundColor(palette.secondaryText)
-                            .frame(width: 44)
+                            .frame(width: 44, alignment: .trailing)
                     }
                 }
-                .padding(14)
-                .background(RoundedRectangle(cornerRadius: 12).fill(palette.cardBackground))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(palette.border, lineWidth: 0.8))
+                .padding(16)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.cardBackground))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(palette.border, lineWidth: 0.8))
 
-                // Decoupled Persona Selection
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("性格风格配置（皮肤与性格独立解耦）")
-                        .font(.system(size: 13.5, weight: .bold))
+                // Persona Selection (clean TextEditor without black dark-mode box)
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("宠物性格")
+                        .font(.system(size: 13.5, weight: .semibold))
                         .foregroundColor(palette.primaryText)
 
                     HStack(spacing: 8) {
                         ForEach(coordinator.personas) { persona in
                             let selected = persona.isSelected
-                            Button {
+                            ApplePillButton(
+                                title: persona.name,
+                                textColor: selected ? .white : palette.primaryText,
+                                fill: selected ? palette.accent : palette.selectedFill,
+                                hoverFill: selected ? palette.accent.opacity(0.88) : palette.hoverFill,
+                                horizontalPadding: 12,
+                                verticalPadding: 6,
+                                fontSize: 12.5
+                            ) {
                                 coordinator.selectPersona(id: persona.id)
                                 customPersonaPrompt = persona.systemPrompt
-                            } label: {
-                                Text(persona.name)
-                                    .font(.system(size: 12.5, weight: selected ? .bold : .medium))
-                                    .foregroundColor(selected ? .white : palette.primaryText)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(RoundedRectangle(cornerRadius: 8).fill(selected ? palette.accent : palette.selectedFill))
                             }
-                            .buttonStyle(.plain)
                         }
                     }
 
                     TextEditor(text: $customPersonaPrompt)
-                        .font(.system(size: 12))
-                        .frame(height: 64)
-                        .padding(4)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(palette.background))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(palette.border, lineWidth: 0.8))
+                        .font(.system(size: 12.5))
+                        .foregroundColor(palette.primaryText)
+                        .scrollContentBackground(.hidden)
+                        .frame(height: 66)
+                        .padding(8)
+                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(palette.background))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(palette.border, lineWidth: 0.8))
                         .onAppear {
                             customPersonaPrompt = coordinator.currentPersona.systemPrompt
                         }
 
                     HStack {
                         Spacer()
-                        Button("保存当前性格提示词") {
+                        ApplePillButton(
+                            title: "保存性格描述",
+                            textColor: palette.accent,
+                            fill: palette.accent.opacity(0.14),
+                            hoverFill: palette.accent.opacity(0.24),
+                            horizontalPadding: 12,
+                            verticalPadding: 6,
+                            fontSize: 12
+                        ) {
                             coordinator.updateCurrentPersonaPrompt(customPersonaPrompt)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
                     }
                 }
-                .padding(14)
-                .background(RoundedRectangle(cornerRadius: 12).fill(palette.cardBackground))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(palette.border, lineWidth: 0.8))
+                .padding(16)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.cardBackground))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(palette.border, lineWidth: 0.8))
             }
-            .padding(20)
+            .padding(22)
         }
     }
 
@@ -179,25 +194,23 @@ struct PetLibraryView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
                         .foregroundColor(palette.secondaryText)
-                    TextField("搜索已安装宠物（自动识别 ~/.hermes/pets 与 .petpack）...", text: $searchQuery)
+                    TextField("搜索我的宠物...", text: $searchQuery)
                         .textFieldStyle(.plain)
                         .font(.system(size: 13.5))
                         .foregroundColor(palette.primaryText)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .background(RoundedRectangle(cornerRadius: 10).fill(palette.cardBackground))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.border, lineWidth: 1))
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(palette.cardBackground))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(palette.border, lineWidth: 0.8))
 
-                Button("刷新本地") {
+                ApplePillButton(title: "刷新", textColor: palette.primaryText, fill: palette.selectedFill, hoverFill: palette.hoverFill, horizontalPadding: 12, verticalPadding: 8) {
                     coordinator.reloadPetLibrary()
                 }
-                .buttonStyle(.bordered)
 
-                Button("导入宠物文件夹") {
+                ApplePillButton(title: "导入本地宠物", textColor: palette.primaryText, fill: palette.selectedFill, hoverFill: palette.hoverFill, horizontalPadding: 12, verticalPadding: 8) {
                     importPetPack()
                 }
-                .buttonStyle(.bordered)
             }
 
             if let err = importError {
@@ -210,12 +223,14 @@ struct PetLibraryView: View {
                 ForEach(filteredPacks) { pack in
                     let isSelected = pack.id == coordinator.settings.selectedPetId
                     Button {
-                        coordinator.selectPet(id: pack.id)
+                        withAnimation(.snappy(duration: 0.18)) {
+                            coordinator.selectPet(id: pack.id)
+                        }
                     } label: {
                         HStack(spacing: 12) {
                             PetThumbnailView(pack: pack, size: 58)
                                 .padding(4)
-                                .background(RoundedRectangle(cornerRadius: 10).fill(Color(red: 0.84, green: 0.82, blue: 0.78).opacity(0.55)))
+                                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(palette.elevatedBackground))
 
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack(spacing: 6) {
@@ -226,35 +241,26 @@ struct PetLibraryView: View {
                                     if isSelected {
                                         badgeTag("使用中", color: palette.accent)
                                     }
-                                }
-
-                                HStack(spacing: 5) {
-                                    badgeTag(pack.sourceLabel, color: pack.format.isPetdexAtlas ? palette.success : palette.secondaryText)
                                     if pack.format.supports16DirLook {
-                                        badgeTag("V2 · 16向追视", color: palette.accent)
-                                    } else if pack.format.isPetdexAtlas {
-                                        badgeTag("V1 · 9态逐帧", color: .blue)
+                                        badgeTag("眼神跟随", color: palette.success)
                                     }
                                 }
 
-                                Text(pack.id)
-                                    .font(.system(size: 11.5, design: .monospaced))
-                                    .foregroundColor(palette.secondaryText)
-                                    .lineLimit(1)
-
                                 Text(pack.manifest.description)
-                                    .font(.system(size: 11))
+                                    .font(.system(size: 11.5))
                                     .foregroundColor(palette.secondaryText)
                                     .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
                             }
                             Spacer()
                         }
-                        .padding(10)
-                        .background(RoundedRectangle(cornerRadius: 12).fill(isSelected ? palette.selectedFill : palette.cardBackground))
+                        .padding(12)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(isSelected ? palette.selectedFill : palette.cardBackground))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 12)
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 .stroke(isSelected ? palette.accent : palette.border, lineWidth: isSelected ? 1.4 : 0.8)
                         )
+                        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
                     .buttonStyle(.plain)
                 }
@@ -270,15 +276,15 @@ struct PetLibraryView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
                         .foregroundColor(palette.secondaryText)
-                    TextField("搜索宠物名称、slug 或作者（如 噜噜 / roubao / zhizhi / cache-capy）...", text: $onlineQuery)
+                    TextField("搜索宠物名称或作者（如 噜噜 / 肉包 / cat）...", text: $onlineQuery)
                         .textFieldStyle(.plain)
                         .font(.system(size: 13.5))
                         .foregroundColor(palette.primaryText)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .background(RoundedRectangle(cornerRadius: 10).fill(palette.cardBackground))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.border, lineWidth: 1))
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(palette.cardBackground))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(palette.border, lineWidth: 0.8))
 
                 Button {
                     Task { await coordinator.loadPetdexCatalog(forceRefresh: true) }
@@ -286,7 +292,7 @@ struct PetLibraryView: View {
                     if coordinator.isLoadingPetdex {
                         ProgressView().controlSize(.small)
                     } else {
-                        Text("刷新目录")
+                        Text("刷新")
                     }
                 }
                 .buttonStyle(.bordered)
@@ -301,7 +307,7 @@ struct PetLibraryView: View {
             if coordinator.isLoadingPetdex && coordinator.petdexCatalog.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView()
-                    Text("正在拉取 Petdex 社区宠物目录...")
+                    Text("正在加载更多宠物...")
                         .font(.system(size: 13))
                         .foregroundColor(palette.secondaryText)
                 }
@@ -314,46 +320,39 @@ struct PetLibraryView: View {
                         HStack(spacing: 10) {
                             onlineThumbView(slug: entry.slug)
                             VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Text(entry.displayName)
-                                        .font(.system(size: 13.5, weight: .semibold))
-                                        .foregroundColor(palette.primaryText)
-                                    if let kind = entry.kind {
-                                        badgeTag(kind, color: palette.secondaryText)
-                                    }
-                                }
-                                Text("\(entry.slug)\(entry.submittedBy.map { " · by \($0)" } ?? "")")
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundColor(palette.secondaryText)
+                                Text(entry.displayName)
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundColor(palette.primaryText)
                                     .lineLimit(1)
+                                if let author = entry.submittedBy, !author.isEmpty {
+                                    Text("作者：\(author)")
+                                        .font(.system(size: 11))
+                                        .foregroundColor(palette.secondaryText)
+                                        .lineLimit(1)
+                                }
                             }
                             Spacer()
 
                             if isInstalling {
                                 ProgressView().controlSize(.small)
                             } else if isInstalled {
-                                Button("使用中/切换") {
+                                ApplePillButton(title: "使用", textColor: palette.primaryText, fill: palette.selectedFill, hoverFill: palette.hoverFill) {
                                     coordinator.selectPet(id: entry.slug)
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
                             } else {
-                                Button("安装并上桌") {
+                                ApplePillButton(title: "领养", textColor: .white, fill: palette.accent, hoverFill: palette.accent.opacity(0.86)) {
                                     Task { await coordinator.installPetdexPet(entry) }
                                 }
-                                .buttonStyle(.borderedProminent)
-                                .tint(palette.accent)
-                                .controlSize(.small)
                             }
                         }
                         .padding(10)
-                        .background(RoundedRectangle(cornerRadius: 10).fill(palette.cardBackground))
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.border, lineWidth: 0.8))
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.cardBackground))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(palette.border, lineWidth: 0.8))
                     }
                 }
 
                 if coordinator.petdexTotalCount > 0 {
-                    Text("显示 \(coordinator.petdexTotalCount) 个中的 \(onlineMatches.count) 个——输入关键词以缩小范围")
+                    Text("当前显示 \(onlineMatches.count) / \(coordinator.petdexTotalCount) 位宠物，可输入关键词筛选")
                         .font(.system(size: 11.5))
                         .foregroundColor(palette.secondaryText)
                 }
@@ -379,18 +378,18 @@ struct PetLibraryView: View {
         }
         .frame(width: 42, height: 42)
         .padding(3)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color(red: 0.84, green: 0.82, blue: 0.78).opacity(0.45)))
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.elevatedBackground))
     }
 
     private func badgeTag(_ text: String, color: Color) -> some View {
         Text(text)
-            .font(.system(size: 10, weight: .semibold))
+            .font(.system(size: 10.5, weight: .semibold))
             .foregroundColor(color)
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(Capsule().fill(color.opacity(0.13)))
+            .background(Capsule().fill(color.opacity(0.14)))
     }
 
     private func importPetPack() {
@@ -398,7 +397,7 @@ struct PetLibraryView: View {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
-        panel.prompt = "选择 .petpack 或 pet.json 所在文件夹"
+        panel.prompt = "选择宠物文件夹"
         if panel.runModal() == .OK, let url = panel.url {
             do {
                 try coordinator.importPetPack(from: url)

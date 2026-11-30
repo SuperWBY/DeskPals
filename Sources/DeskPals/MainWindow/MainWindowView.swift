@@ -2,18 +2,18 @@ import DeskPalsCore
 import SwiftUI
 
 enum MainWindowTab: String, CaseIterable, Identifiable {
-    case tasks = "今日与本周"
-    case aiReview = "AI 复盘与记忆"
-    case petLibrary = "宠物库与性格"
+    case tasks = "日程"
+    case petLibrary = "宠物"
+    case aiReview = "复盘"
     case settings = "设置"
 
     var id: String { rawValue }
 
     var icon: String {
         switch self {
-        case .tasks: return "checklist"
-        case .aiReview: return "sparkles"
+        case .tasks: return "calendar"
         case .petLibrary: return "pawprint.fill"
+        case .aiReview: return "sparkles"
         case .settings: return "gearshape"
         }
     }
@@ -22,9 +22,14 @@ enum MainWindowTab: String, CaseIterable, Identifiable {
 struct MainWindowView: View {
     @ObservedObject var coordinator: AppCoordinator
     @Binding var selectedTab: MainWindowTab
+    @State private var hoveredTab: MainWindowTab?
 
     private var palette: ThemePalette {
         ThemePalette.resolve(coordinator.settings.themeMode)
+    }
+
+    private var isDNDActive: Bool {
+        coordinator.settings.dndUntil.map { $0 > Date() } ?? false
     }
 
     var body: some View {
@@ -32,67 +37,90 @@ struct MainWindowView: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 10) {
                     if let pet = coordinator.currentPet {
-                        PetThumbnailView(pack: pet, size: 34)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                        PetThumbnailView(pack: pet, size: 36)
+                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                     }
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("DeskPals")
-                            .font(.system(size: 15, weight: .bold))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(coordinator.currentPet?.manifest.name ?? "DeskPals")
+                            .font(.system(size: 14.5, weight: .semibold))
                             .foregroundColor(palette.primaryText)
-                        Text(coordinator.currentPet?.manifest.name ?? "")
+                            .lineLimit(1)
+                        Text(isDNDActive ? "勿扰休息中" : "安静陪伴中")
                             .font(.system(size: 11))
                             .foregroundColor(palette.secondaryText)
                     }
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 14)
                 .padding(.top, 14)
-                .padding(.bottom, 8)
+                .padding(.bottom, 10)
 
                 ForEach(MainWindowTab.allCases) { tab in
+                    let isSelected = (selectedTab == tab)
+                    let isHovered = (hoveredTab == tab)
                     Button {
-                        selectedTab = tab
+                        withAnimation(.snappy(duration: 0.18)) {
+                            selectedTab = tab
+                        }
                     } label: {
                         HStack(spacing: 10) {
                             Image(systemName: tab.icon)
-                                .font(.system(size: 13, weight: .semibold))
-                                .frame(width: 18)
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundColor(isSelected ? palette.accent : palette.secondaryText)
+                                .frame(width: 20)
                             Text(tab.rawValue)
-                                .font(.system(size: 13, weight: selectedTab == tab ? .semibold : .regular))
+                                .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
+                                .foregroundColor(palette.primaryText)
                             Spacer()
                         }
-                        .foregroundColor(selectedTab == tab ? palette.primaryText : palette.secondaryText)
                         .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
+                        .padding(.vertical, 9)
                         .background(
-                            RoundedRectangle(cornerRadius: 8)
-                                .fill(selectedTab == tab ? palette.selectedFill : Color.clear)
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(isSelected ? palette.selectedFill : (isHovered ? palette.selectedFill.opacity(0.6) : Color.clear))
                         )
+                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
                     .buttonStyle(.plain)
+                    .onHover { hovering in
+                        withAnimation(.easeOut(duration: 0.12)) {
+                            hoveredTab = hovering ? tab : (hoveredTab == tab ? nil : hoveredTab)
+                        }
+                    }
                     .padding(.horizontal, 8)
                 }
 
                 Spacer()
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("场景感知：\(coordinator.currentAppCategory.displayName)")
-                    Text("位置模式：\(coordinator.settings.isPinned ? "已钉住" : "智能伴随")")
+                if coordinator.settings.feishuSyncEnabled {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(coordinator.feishuLastSyncedAt != nil ? palette.success : palette.secondaryText.opacity(0.5))
+                            .frame(width: 6, height: 6)
+                        Text(coordinator.feishuLastSyncedAt != nil ? "飞书日程已连接" : "飞书等待同步")
+                            .font(.system(size: 11))
+                            .foregroundColor(palette.secondaryText)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 12)
                 }
-                .font(.system(size: 11))
-                .foregroundColor(palette.secondaryText)
-                .padding(12)
             }
-            .frame(minWidth: 190, maxWidth: 210)
-            .background(palette.background)
+            .frame(minWidth: 185, maxWidth: 205)
+            .background(
+                VisualEffectBackground(
+                    material: .sidebar,
+                    blendingMode: .behindWindow,
+                    state: .followsWindowActiveState
+                )
+            )
         } detail: {
             Group {
                 switch selectedTab {
                 case .tasks:
                     TasksWeekView(coordinator: coordinator)
-                case .aiReview:
-                    AIReviewView(coordinator: coordinator)
                 case .petLibrary:
                     PetLibraryView(coordinator: coordinator)
+                case .aiReview:
+                    AIReviewView(coordinator: coordinator)
                 case .settings:
                     SettingsView(coordinator: coordinator)
                 }
@@ -100,6 +128,7 @@ struct MainWindowView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(palette.background)
         }
+        .preferredColorScheme(ThemePalette.preferredColorScheme(for: coordinator.settings.themeMode))
         .frame(minWidth: 860, minHeight: 580)
     }
 }

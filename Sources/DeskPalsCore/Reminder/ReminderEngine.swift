@@ -18,6 +18,7 @@ public struct PendingBubblePayload: Identifiable, Equatable, Sendable {
 public final class ReminderEngine: @unchecked Sendable {
     private var deliveredKeys = Set<String>()
     private var queuedEvents: [ReminderEvent] = []
+    private var lastCasualCheckInAt: Date = .distantPast
     private let gate: SmartNudgeGate
 
     public init(gate: SmartNudgeGate = SmartNudgeGate()) {
@@ -30,24 +31,25 @@ public final class ReminderEngine: @unchecked Sendable {
         }
     }
 
-    /// Scans open tasks and time-of-day anchors, returning any newly triggered ReminderEvents
+    /// Scans open tasks and organic pet check-in moments, returning newly triggered ReminderEvents
     /// that pass SmartNudgeGate right now.
     public func poll(
         tasks: [TaskItem],
         settings: AppSettings,
         persona: PersonaConfig,
         env: NudgeEnvironment,
+        appContext: AppContextCategory = .idle,
         now: Date = Date(),
         calendar: Calendar = .current
     ) -> (toDeliver: [PendingBubblePayload], silentBadges: [ReminderEvent]) {
         let dayKey = Self.dayIdentifier(for: now, calendar: calendar)
+        let openTasks = tasks.filter { $0.status == .todo || $0.status == .inProgress }
 
-        // 1. Check task pre-reminders (T-15m) and due (T-0)
-        for task in tasks where task.status == .todo || task.status == .inProgress {
+        // 1. Task gentle nudges (T-15m and due), phrased like a caring companion
+        for task in openTasks {
             guard let target = task.effectiveTargetDate else { continue }
             let delta = target.timeIntervalSince(now)
 
-            // Pre-reminder: between 15m and 1m before target
             if delta > 60 && delta <= 15 * 60 {
                 let key = "pre:\(task.id.uuidString):\(dayKey)"
                 if !deliveredKeys.contains(key) {
@@ -55,7 +57,8 @@ public final class ReminderEngine: @unchecked Sendable {
                     let msg = LocalFallbackParser.offlineReminderCopy(
                         for: task.title,
                         minutesLeft: max(1, Int(ceil(delta / 60))),
-                        persona: persona.presetType
+                        persona: persona.presetType,
+                        appContext: appContext
                     )
                     enqueue(ReminderEvent(
                         taskId: task.id,
@@ -67,7 +70,6 @@ public final class ReminderEngine: @unchecked Sendable {
                 }
             }
 
-            // Due reminder: target passed within last 10 minutes
             if delta <= 0 && delta >= -10 * 60 {
                 let key = "due:\(task.id.uuidString):\(dayKey)"
                 if !deliveredKeys.contains(key) {
@@ -75,7 +77,8 @@ public final class ReminderEngine: @unchecked Sendable {
                     let msg = LocalFallbackParser.offlineReminderCopy(
                         for: task.title,
                         minutesLeft: 0,
-                        persona: persona.presetType
+                        persona: persona.presetType,
+                        appContext: appContext
                     )
                     enqueue(ReminderEvent(
                         taskId: task.id,
@@ -88,48 +91,61 @@ public final class ReminderEngine: @unchecked Sendable {
             }
         }
 
-        // 2. Daily anchors: Morning brief, Afternoon nudge, Evening settlement
+        // 2. Organic daily pet check-ins with deterministic daily jitter (-5...+12m) & 25m cooldown
         let hour = calendar.component(.hour, from: now)
         let minute = calendar.component(.minute, from: now)
+        let canCasualCheckIn = settings.gentleCheckInsEnabled
+            && now.timeIntervalSince(lastCasualCheckInAt) >= 25 * 60
 
-        if isWithinAnchorWindow(hour: hour, minute: minute, targetHour: settings.morningBriefHour, targetMinute: settings.morningBriefMinute) {
-            let key = "anchor:morning:\(dayKey)"
-            if !deliveredKeys.contains(key) {
-                deliveredKeys.insert(key)
-                let todayCount = tasks.filter { ($0.status == .todo || $0.status == .inProgress) && $0.bucket != .inbox }.count
-                let msg = todayCount > 0
-                    ? "早安！今天有 \(todayCount) 件安排，先挑 1 件最轻松的开始吧。"
-                    : "早安！今天还没排任务，按 ⌥ + K 随时丢给我～"
-                enqueue(ReminderEvent(type: .morning, message: msg, scheduledAt: now))
+        if canCasualCheckIn {
+            let nextTask = openTasks
+                .filter { $0.bucket != .inbox }
+                .sorted { ($0.effectiveTargetDate ?? .distantFuture) < ($1.effectiveTargetDate ?? .distantFuture) }
+                .first
+            let openCount = openTasks.count
+
+            let morningOffset = Self.organicOffsetMinutes(seed: "\(dayKey):morning")
+            if isWithinAnchorWindow(hour: hour, minute: minute, targetHour: settings.morningBriefHour, targetMinute: settings.morningBriefMinute + morningOffset) {
+                let key = "anchor:morning:\(dayKey)"
+                if !deliveredKeys.contains(key) {
+                    deliveredKeys.insert(key)
+                    let msg: String
+                    if let nextTask {
+                        msg = "早呀～我蹲好准备陪你啦。待会儿要不要先看看「\(nextTask.title)」？"
+                    } else {
+                        msg = "早呀～今天桌面好清净呀，想到什么随时跟我说～"
+                    }
+                    enqueue(ReminderEvent(type: .morning, message: msg, scheduledAt: now))
+                }
             }
-        }
 
-        if isWithinAnchorWindow(hour: hour, minute: minute, targetHour: settings.afternoonNudgeHour, targetMinute: settings.afternoonNudgeMinute) {
-            let key = "anchor:afternoon:\(dayKey)"
-            if !deliveredKeys.contains(key) {
-                deliveredKeys.insert(key)
-                let openCount = tasks.filter { $0.status == .todo || $0.status == .inProgress }.count
-                if openCount > 0 {
+            let afternoonOffset = Self.organicOffsetMinutes(seed: "\(dayKey):afternoon")
+            if isWithinAnchorWindow(hour: hour, minute: minute, targetHour: settings.afternoonNudgeHour, targetMinute: settings.afternoonNudgeMinute + afternoonOffset) {
+                let key = "anchor:afternoon:\(dayKey)"
+                if !deliveredKeys.contains(key) && openCount > 0 {
+                    deliveredKeys.insert(key)
+                    let focusLead = nextTask.map { "「\($0.title)」" } ?? "手头那件小事"
                     enqueue(ReminderEvent(
                         type: .nudge,
-                        message: "下午啦！还有 \(openCount) 件小事待勾，要不要先做个 5 分钟热身？",
+                        message: "忙了一阵子记得喝口水～顺便看看\(focusLead)，要不要我陪你做 5 分钟？",
                         scheduledAt: now
                     ))
                 }
             }
-        }
 
-        if isWithinAnchorWindow(hour: hour, minute: minute, targetHour: settings.eveningReviewHour, targetMinute: settings.eveningReviewMinute) {
-            let key = "anchor:evening:\(dayKey)"
-            if !deliveredKeys.contains(key) {
-                deliveredKeys.insert(key)
-                let remaining = tasks.filter { ($0.status == .todo || $0.status == .inProgress) && $0.bucket == .today }.count
-                if remaining > 0 {
-                    enqueue(ReminderEvent(
-                        type: .evening,
-                        message: "晚上好～今天还有 \(remaining) 件没收尾，点我一键顺延到明天，轻松下班！",
-                        scheduledAt: now
-                    ))
+            let eveningOffset = Self.organicOffsetMinutes(seed: "\(dayKey):evening")
+            if isWithinAnchorWindow(hour: hour, minute: minute, targetHour: settings.eveningReviewHour, targetMinute: settings.eveningReviewMinute + eveningOffset) {
+                let key = "anchor:evening:\(dayKey)"
+                if !deliveredKeys.contains(key) {
+                    deliveredKeys.insert(key)
+                    let remaining = openTasks.filter { $0.bucket == .today }.count
+                    if remaining > 0 {
+                        enqueue(ReminderEvent(
+                            type: .evening,
+                            message: "天色暗下来啦～今天还有 \(remaining) 件事没收尾，做不完的话我帮你挪到明天，安心休息～",
+                            scheduledAt: now
+                        ))
+                    }
                 }
             }
         }
@@ -144,6 +160,9 @@ public final class ReminderEngine: @unchecked Sendable {
             switch decision {
             case .showBubble:
                 ev.deliveredAt = now
+                if ev.type == .morning || ev.type == .nudge || ev.type == .evening {
+                    lastCasualCheckInAt = now
+                }
                 let linkedTask = ev.taskId.flatMap { tid in tasks.first(where: { $0.id == tid }) }
                 toDeliver.append(PendingBubblePayload(event: ev, task: linkedTask, isUrgent: ev.isHardDeadline))
             case .deferForPause:
@@ -161,6 +180,15 @@ public final class ReminderEngine: @unchecked Sendable {
         let nowMins = hour * 60 + minute
         let targetMins = targetHour * 60 + targetMinute
         return nowMins >= targetMins && nowMins <= targetMins + 10
+    }
+
+    private static func organicOffsetMinutes(seed: String) -> Int {
+        var hash = 0
+        for scalar in seed.unicodeScalars {
+            hash = (hash &* 31) &+ Int(scalar.value)
+        }
+        // Range -5...+12 minutes so check-ins don't fire on exact :00 / :30 clock ticks
+        return (abs(hash) % 18) - 5
     }
 
     private static func dayIdentifier(for date: Date, calendar: Calendar) -> String {

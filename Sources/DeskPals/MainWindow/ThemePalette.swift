@@ -2,11 +2,126 @@ import AppKit
 import DeskPalsCore
 import SwiftUI
 
+struct VisualEffectBackground: NSViewRepresentable {
+    let material: NSVisualEffectView.Material
+    var blendingMode: NSVisualEffectView.BlendingMode = .behindWindow
+    var state: NSVisualEffectView.State = .active
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = material
+        view.blendingMode = blendingMode
+        view.state = state
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.material = material
+        nsView.blendingMode = blendingMode
+        nsView.state = state
+    }
+}
+
+struct HoverHighlightModifier: ViewModifier {
+    let hoverColor: Color
+    var cornerRadius: CGFloat = 8
+    @State private var isHovered = false
+
+    func body(content: Content) -> some View {
+        content
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius)
+                    .fill(isHovered ? hoverColor : Color.clear)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius))
+            .onHover { hovering in
+                withAnimation(.easeOut(duration: 0.14)) {
+                    isHovered = hovering
+                }
+            }
+    }
+}
+
+struct AppleIconButton: View {
+    let systemName: String
+    let tint: Color
+    let hoverFill: Color
+    var iconSize: CGFloat = 13
+    var buttonSize: CGFloat = 28
+    var helpText: String? = nil
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: iconSize, weight: .medium))
+                .foregroundColor(tint)
+                .frame(width: buttonSize, height: buttonSize)
+                .background(
+                    RoundedRectangle(cornerRadius: 7)
+                        .fill(isHovered ? hoverFill : Color.clear)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 7))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.12)) {
+                isHovered = hovering
+            }
+        }
+        .help(helpText ?? "")
+    }
+}
+
+struct ApplePillButton: View {
+    let title: String
+    var systemImage: String? = nil
+    var textColor: Color
+    var fill: Color
+    var hoverFill: Color
+    var horizontalPadding: CGFloat = 11
+    var verticalPadding: CGFloat = 5
+    var fontSize: CGFloat = 11.5
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                if let systemImage {
+                    Image(systemName: systemImage)
+                        .font(.system(size: fontSize - 1, weight: .semibold))
+                }
+                Text(title)
+                    .font(.system(size: fontSize, weight: .semibold))
+            }
+            .foregroundColor(textColor)
+            .padding(.horizontal, horizontalPadding)
+            .padding(.vertical, verticalPadding)
+            .background(
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(isHovered ? hoverFill : fill)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.12)) {
+                isHovered = hovering
+            }
+        }
+    }
+}
+
 struct ThemePalette {
     var background: Color
     var cardBackground: Color
     var elevatedBackground: Color
     var selectedFill: Color
+    var hoverFill: Color
     var border: Color
     var primaryText: Color
     var secondaryText: Color
@@ -14,6 +129,22 @@ struct ThemePalette {
     var success: Color
     var nsBackground: NSColor
     var nsBorder: NSColor
+
+    static func preferredColorScheme(for mode: ThemeMode) -> ColorScheme? {
+        switch mode {
+        case .system: return nil
+        case .warmPaper: return .light
+        case .dark: return .dark
+        }
+    }
+
+    static func nsAppearance(for mode: ThemeMode) -> NSAppearance? {
+        switch mode {
+        case .system: return nil
+        case .warmPaper: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
+        }
+    }
 
     static func resolve(_ mode: ThemeMode, systemAppearance: NSAppearance? = NSApp?.effectiveAppearance) -> ThemePalette {
         let isDark: Bool
@@ -27,31 +158,35 @@ struct ThemePalette {
         return isDark ? .darkPalette : .warmPaperPalette
     }
 
+    // Apple macOS Light HIG palette
     static let warmPaperPalette = ThemePalette(
-        background: Color(red: 0.969, green: 0.961, blue: 0.941),      // #F7F5F0
-        cardBackground: Color.white,
-        elevatedBackground: Color(red: 0.945, green: 0.937, blue: 0.914),
-        selectedFill: Color(red: 0.918, green: 0.902, blue: 0.875),    // #EAE6DF
-        border: Color(red: 0.847, green: 0.827, blue: 0.784),          // #D8D3C8
-        primaryText: Color(red: 0.173, green: 0.169, blue: 0.157),     // #2C2B28
-        secondaryText: Color(red: 0.471, green: 0.459, blue: 0.431),   // #78756E
-        accent: Color(red: 0.851, green: 0.467, blue: 0.212),          // #D97736
-        success: Color(red: 0.357, green: 0.549, blue: 0.416),         // #5B8C6A
-        nsBackground: NSColor(red: 0.969, green: 0.961, blue: 0.941, alpha: 0.98),
-        nsBorder: NSColor(red: 0.847, green: 0.827, blue: 0.784, alpha: 1.0)
+        background: Color(red: 0.961, green: 0.961, blue: 0.969),      // #F5F5F7
+        cardBackground: Color.white,                                   // #FFFFFF
+        elevatedBackground: Color(red: 0.937, green: 0.937, blue: 0.949), // #EFEFF2
+        selectedFill: Color.black.opacity(0.06),
+        hoverFill: Color.black.opacity(0.09),
+        border: Color.black.opacity(0.09),
+        primaryText: Color(red: 0.114, green: 0.114, blue: 0.122),     // #1D1D1F
+        secondaryText: Color(red: 0.431, green: 0.431, blue: 0.451),   // #6E6E73
+        accent: Color(red: 0.878, green: 0.478, blue: 0.220),          // #E07A38
+        success: Color(red: 0.180, green: 0.545, blue: 0.341),         // #2E8B57
+        nsBackground: NSColor(red: 0.961, green: 0.961, blue: 0.969, alpha: 0.96),
+        nsBorder: NSColor.black.withAlphaComponent(0.10)
     )
 
+    // Apple macOS Dark HIG palette (neutral graphite, clean hairline borders)
     static let darkPalette = ThemePalette(
         background: Color(red: 0.110, green: 0.110, blue: 0.118),      // #1C1C1E
         cardBackground: Color(red: 0.149, green: 0.149, blue: 0.161),  // #262629
-        elevatedBackground: Color(red: 0.18, green: 0.18, blue: 0.20),
-        selectedFill: Color(red: 0.196, green: 0.196, blue: 0.212),    // #323236
-        border: Color(red: 0.267, green: 0.267, blue: 0.290),          // #44444A
-        primaryText: Color(red: 0.949, green: 0.941, blue: 0.922),     // #F2F0EB
-        secondaryText: Color(red: 0.620, green: 0.612, blue: 0.588),   // #9E9C96
-        accent: Color(red: 0.902, green: 0.541, blue: 0.278),          // #E68A47
-        success: Color(red: 0.435, green: 0.639, blue: 0.498),         // #6FA37F
-        nsBackground: NSColor(red: 0.149, green: 0.149, blue: 0.161, alpha: 0.97),
-        nsBorder: NSColor(red: 0.267, green: 0.267, blue: 0.290, alpha: 1.0)
+        elevatedBackground: Color(red: 0.180, green: 0.180, blue: 0.196), // #2E2E32
+        selectedFill: Color.white.opacity(0.10),
+        hoverFill: Color.white.opacity(0.15),
+        border: Color.white.opacity(0.11),
+        primaryText: Color(red: 0.961, green: 0.961, blue: 0.969),     // #F5F5F7
+        secondaryText: Color(red: 0.596, green: 0.596, blue: 0.616),   // #98989D
+        accent: Color(red: 0.941, green: 0.541, blue: 0.294),          // #F08A4B
+        success: Color(red: 0.188, green: 0.820, blue: 0.345),         // #30D158
+        nsBackground: NSColor(red: 0.149, green: 0.149, blue: 0.161, alpha: 0.96),
+        nsBorder: NSColor.white.withAlphaComponent(0.12)
     )
 }

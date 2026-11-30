@@ -7,10 +7,12 @@ final class PopoverPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
-/// Manages the L2 Today Task Card attached to the pet. Auto-closes when clicking outside.
+/// Manages the L2 Today Task Card attached to the pet with smooth appear/disappear animations.
+@MainActor
 final class TodayPopoverController {
     private var panel: PopoverPanel?
     private var globalClickMonitor: Any?
+    private var visibilityToken: Int = 0
     private weak var coordinator: AppCoordinator?
 
     init(coordinator: AppCoordinator) {
@@ -18,7 +20,9 @@ final class TodayPopoverController {
     }
 
     deinit {
-        removeClickMonitor()
+        if let monitor = globalClickMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
     }
 
     func toggle(nearPetFrame petFrame: CGRect) {
@@ -29,11 +33,17 @@ final class TodayPopoverController {
         }
     }
 
+    func applyAppearance(_ mode: ThemeMode) {
+        panel?.appearance = ThemePalette.nsAppearance(for: mode)
+    }
+
     func show(nearPetFrame petFrame: CGRect) {
         guard let coordinator else { return }
+        visibilityToken += 1
+
         if panel == nil {
             let p = PopoverPanel(
-                contentRect: NSRect(x: 0, y: 0, width: 340, height: 430),
+                contentRect: NSRect(x: 0, y: 0, width: 350, height: 440),
                 styleMask: [.borderless, .nonactivatingPanel],
                 backing: .buffered,
                 defer: false
@@ -46,6 +56,8 @@ final class TodayPopoverController {
             self.panel = p
         }
 
+        panel?.appearance = ThemePalette.nsAppearance(for: coordinator.settings.themeMode)
+
         let rootView = TodayPopoverView(
             coordinator: coordinator,
             onOpenMainWindow: { [weak self] tab in
@@ -57,7 +69,7 @@ final class TodayPopoverController {
             onOpenQuickCapture: { [weak self] in
                 self?.hide()
                 Task { @MainActor in
-                    coordinator.toggleQuickCapture()
+                    coordinator.openQuickCapture()
                 }
             },
             onClose: { [weak self] in
@@ -68,8 +80,8 @@ final class TodayPopoverController {
         let hosting = NSHostingView(rootView: rootView)
         panel?.contentView = hosting
 
-        let w: CGFloat = 340
-        let h: CGFloat = 430
+        let w: CGFloat = 350
+        let h: CGFloat = 440
         let screen = NSScreen.screens.first(where: { $0.frame.intersects(petFrame) }) ?? NSScreen.main ?? NSScreen.screens.first!
         let vis = screen.visibleFrame
 
@@ -81,13 +93,33 @@ final class TodayPopoverController {
         }
 
         panel?.setFrame(NSRect(x: x, y: y, width: w, height: h), display: true)
+        panel?.alphaValue = 0.0
         panel?.makeKeyAndOrderFront(nil)
+
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.16
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            panel?.animator().alphaValue = 1.0
+        }
         installClickMonitor()
     }
 
     func hide() {
         removeClickMonitor()
-        panel?.orderOut(nil)
+        guard let panel, panel.isVisible else { return }
+        visibilityToken += 1
+        let token = visibilityToken
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.13
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            panel.animator().alphaValue = 0.0
+        } completionHandler: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.visibilityToken == token else { return }
+                self.panel?.orderOut(nil)
+                self.panel?.alphaValue = 1.0
+            }
+        }
     }
 
     private func installClickMonitor() {

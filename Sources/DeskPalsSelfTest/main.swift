@@ -34,7 +34,12 @@ struct DeskPalsSelfTest {
             ("testPetdexCatalogDecodingAndSettingsBackCompat", testPetdexCatalogDecodingAndSettingsBackCompat),
             ("testOpenCodeGoRequestHeadersAndSession", testOpenCodeGoRequestHeadersAndSession),
             ("testOpenCodeGoPlanPayloadReadyAndClarification", testOpenCodeGoPlanPayloadReadyAndClarification),
-            ("testAppSettingsDefaultOpenCodeGoEndpoint", testAppSettingsDefaultOpenCodeGoEndpoint)
+            ("testAppSettingsDefaultOpenCodeGoEndpoint", testAppSettingsDefaultOpenCodeGoEndpoint),
+            ("testOpenCodeGoLowestReasoningEffortDefault", testOpenCodeGoLowestReasoningEffortDefault),
+            ("testPetdexCalmAnimationRowSemanticsAndHold", testPetdexCalmAnimationRowSemanticsAndHold),
+            ("testQuickCaptureDraftSessionPersistenceAndSnippet", testQuickCaptureDraftSessionPersistenceAndSnippet),
+            ("testFeishuAgendaAndTasksJSONParsing", testFeishuAgendaAndTasksJSONParsing),
+            ("testReminderEngineLivingPetCopyAndGentleToggle", testReminderEngineLivingPetCopyAndGentleToggle)
         ]
 
         var passed = 0
@@ -381,5 +386,173 @@ struct DeskPalsSelfTest {
         try assertEqual(d.openCodeFastModel, "glm-5.3-flash", "default go fast model")
         try assertEqual(d.openCodeReviewModel, "glm-5.3", "default go review model")
         try assertTrue(!OpenCodeEndpointPreset.all.isEmpty, "presets non-empty")
+    }
+
+    static func testOpenCodeGoLowestReasoningEffortDefault() throws {
+        let d = AppSettings()
+        try assertEqual(d.openCodeReasoningEffort, .low, "default reasoning effort is low")
+        try assertEqual(d.themeMode, .system, "default theme mode is system")
+        try assertTrue(d.gentleCheckInsEnabled, "gentle check-ins enabled by default")
+        try assertTrue(d.feishuSyncEnabled, "feishu sync enabled by default")
+
+        let reqWithEffort = try OpenCodeGoClient.buildURLRequest(
+            settings: d,
+            apiKey: "sk-test",
+            model: "glm-5.3-flash",
+            systemPrompt: "sys",
+            messages: [AIChatMessage(role: "user", content: "hello")],
+            sessionId: "sess-low",
+            includeReasoningEffort: true
+        )
+        let json1 = try JSONSerialization.jsonObject(with: reqWithEffort.httpBody!) as! [String: Any]
+        try assertEqual(json1["reasoning_effort"] as? String, "low", "body includes reasoning_effort=low")
+
+        let reqWithoutEffort = try OpenCodeGoClient.buildURLRequest(
+            settings: d,
+            apiKey: "sk-test",
+            model: "kimi-k3",
+            systemPrompt: "sys",
+            messages: [AIChatMessage(role: "user", content: "hello")],
+            sessionId: "sess-no",
+            includeReasoningEffort: false
+        )
+        let json2 = try JSONSerialization.jsonObject(with: reqWithoutEffort.httpBody!) as! [String: Any]
+        try assertTrue(json2["reasoning_effort"] == nil, "fallback omits reasoning_effort")
+    }
+
+    static func testPetdexCalmAnimationRowSemanticsAndHold() throws {
+        // Remind must use friendly wave (Row 3), never crying Row 5
+        try assertEqual(PetdexAtlasLayout.rowAndFPS(for: .remind).row, 3, "remind row is friendly wave")
+        // Coding must use thoughtful companion (Row 8), never frantic running Row 7
+        try assertEqual(PetdexAtlasLayout.rowAndFPS(for: .coding).row, 8, "coding row is calm thoughtful")
+        // Dragging uses playful lifted pose (Row 4), never crying Row 5
+        try assertEqual(PetdexAtlasLayout.rowAndFPS(for: .drag).row, 4, "drag row is lifted pose")
+
+        try assertTrue(PetdexAtlasLayout.restHoldRange(for: .idle) != nil, "idle has calm rest hold")
+        try assertTrue(PetdexAtlasLayout.restHoldRange(for: .coding) != nil, "coding has calm rest hold")
+        try assertTrue(PetdexAtlasLayout.restHoldRange(for: .sleep) != nil, "sleep has calm rest hold")
+        try assertTrue(PetdexAtlasLayout.restHoldRange(for: .walkRight) == nil, "walkRight has no rest hold")
+    }
+
+    static func testQuickCaptureDraftSessionPersistenceAndSnippet() throws {
+        let empty = QuickCaptureDraftSession.empty()
+        try assertTrue(!empty.hasUnfinishedContent, "empty session has no unfinished content")
+
+        let draft = QuickCaptureDraftSession(
+            sessionId: "sess-draft-1",
+            draftInputText: "明天下午两点和设计评审一下首页改版，顺便买咖啡",
+            conversation: [AIChatMessage(role: "user", content: "明天下午两点和设计评审一下首页改版")],
+            stageRaw: "clarifying",
+            planSummary: "有 1 个细节想确认",
+            planPetAck: "评审后还需要补充什么吗？",
+            clarificationQuestions: [AIClarificationQuestion(question: "想加进明天日程吗？", options: ["好呀", "先不用"])],
+            selectedOptions: [0: "好呀"],
+            drafts: [ParsedTaskDraft(title: "首页改版设计评审", bucket: .scheduled)],
+            excludedDraftIndices: []
+        )
+        try assertTrue(draft.hasUnfinishedContent, "draft session has unfinished content")
+        try assertTrue(draft.shortPreviewSnippet.hasSuffix("…"), "long draft snippet truncates cleanly")
+
+        let data = try JSONEncoder().encode(draft)
+        let decoded = try JSONDecoder().decode(QuickCaptureDraftSession.self, from: data)
+        try assertEqual(decoded, draft, "draft session Codable round-trip")
+    }
+
+    static func testFeishuAgendaAndTasksJSONParsing() throws {
+        let cal = Calendar(identifier: .gregorian)
+        let now = OpenCodeGoClient.parseFlexibleDate("2026-11-30T10:00:00+08:00")!
+
+        let agendaJSON = """
+        {
+          "ok": true,
+          "identity": "user",
+          "data": [
+            {
+              "event_id": "evt_1",
+              "summary": "投放、商品&效率周会",
+              "description": "会议室：35楼-洞庭湖",
+              "self_rsvp_status": "accept",
+              "app_link": "https://applink.feishu.cn/client/calendar/event/detail?key=1",
+              "start_time": {"datetime": "2026-12-03T14:00:00+08:00"},
+              "end_time": {"datetime": "2026-12-03T15:00:00+08:00"},
+              "event_organizer": {"display_name": "青霞"},
+              "vchat": {"meeting_url": "https://vc.feishu.cn/j/383611537"}
+            },
+            {
+              "event_id": "evt_declined",
+              "summary": "已拒绝的会",
+              "self_rsvp_status": "decline",
+              "start_time": {"datetime": "2026-12-03T16:00:00+08:00"},
+              "end_time": {"datetime": "2026-12-03T17:00:00+08:00"}
+            }
+          ]
+        }
+        """
+        let agendaItems = try FeishuSyncService.parseAgendaJSON(Data(agendaJSON.utf8), now: now, calendar: cal)
+        try assertEqual(agendaItems.count, 1, "declined meeting skipped")
+        try assertEqual(agendaItems[0].task.title, "投放、商品&效率周会", "event summary")
+        try assertEqual(agendaItems[0].task.estimatedMinutes, 60, "event duration 60m")
+        try assertTrue(agendaItems[0].task.isHardDeadline, "meeting is hard deadline")
+        try assertEqual(agendaItems[0].meta.kind, .calendarEvent, "meta kind calendarEvent")
+        try assertEqual(
+            agendaItems[0].id,
+            FeishuSyncService.deterministicUUID(for: "feishu-cal:evt_1"),
+            "deterministic calendar UUID"
+        )
+
+        let tasksJSON = """
+        {
+          "ok": true,
+          "identity": "user",
+          "data": {
+            "items": [
+              {
+                "guid": "task_1",
+                "summary": "更新产研周会内容 https://qingmutec.feishu.cn/wiki/KpJiwqF7",
+                "completed": false,
+                "due_at": "2026-12-03T08:00:00+08:00",
+                "url": "https://applink.feishu.cn/client/todo/detail?guid=task_1"
+              },
+              {
+                "guid": "task_done",
+                "summary": "已完成任务",
+                "completed": true
+              }
+            ]
+          }
+        }
+        """
+        let taskItems = try FeishuSyncService.parseMyTasksJSON(Data(tasksJSON.utf8), now: now, calendar: cal)
+        try assertEqual(taskItems.count, 1, "completed feishu task skipped")
+        try assertEqual(taskItems[0].task.title, "更新产研周会内容", "inline URL cleaned from display title")
+        try assertEqual(taskItems[0].meta.kind, .task, "meta kind task")
+        try assertTrue(taskItems[0].meta.meetingURL == "https://qingmutec.feishu.cn/wiki/KpJiwqF7", "inline URL kept in meta")
+    }
+
+    static func testReminderEngineLivingPetCopyAndGentleToggle() throws {
+        let cal = Calendar(identifier: .gregorian)
+        let morning = cal.date(from: DateComponents(year: 2026, month: 11, day: 30, hour: 9, minute: 35))!
+        var settings = AppSettings()
+        settings.gentleCheckInsEnabled = false
+        let engine = ReminderEngine()
+        let res = engine.poll(
+            tasks: [TaskItem(title: "测试任务", bucket: .today)],
+            settings: settings,
+            persona: PersonaConfig.defaults[0],
+            env: NudgeEnvironment(secondsSinceLastInput: 10),
+            appContext: .coding,
+            now: morning,
+            calendar: cal
+        )
+        try assertTrue(res.toDeliver.isEmpty, "casual check-ins suppressed when gentleCheckInsEnabled=false")
+
+        let copy = LocalFallbackParser.offlineReminderCopy(
+            for: "更新周报",
+            minutesLeft: 10,
+            persona: .gentle,
+            appContext: .coding
+        )
+        try assertTrue(!copy.contains("提醒（"), "no robotic reminder prefix")
+        try assertTrue(copy.contains("更新周报"), "includes task title naturally")
     }
 }

@@ -10,6 +10,9 @@ struct SettingsView: View {
     @State private var launchAtLogin: Bool = LaunchAtLoginHelper.isEnabled
     @State private var hasAccessibility: Bool = WindowTracker.hasAccessibilityPermission()
     @State private var exportNotice: String = ""
+    @State private var showAdvancedAI: Bool = false
+    @State private var showGreetingHours: Bool = false
+    @State private var showSystemBackup: Bool = false
 
     private var palette: ThemePalette {
         ThemePalette.resolve(coordinator.settings.themeMode)
@@ -17,114 +20,43 @@ struct SettingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                // 1. OpenCode Go Settings
-                settingsCard(title: "OpenCode Go AI 配置（API Key 仅存 macOS Keychain）") {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
+            VStack(alignment: .leading, spacing: 16) {
+                // 1. AI Assistant (clean by default; advanced connection collapsed)
+                settingsCard(title: "AI 助手") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 10) {
                             Text("API Key")
-                                .frame(width: 96, alignment: .leading)
-                            SecureField("输入 OPENCODE_API_KEY", text: $apiKeyInput)
+                                .frame(width: 88, alignment: .leading)
+                            SecureField("输入 OpenCode Go API Key", text: $apiKeyInput)
                                 .textFieldStyle(.roundedBorder)
-                            Button("保存") {
+                            ApplePillButton(
+                                title: "保存",
+                                textColor: palette.primaryText,
+                                fill: palette.selectedFill,
+                                hoverFill: palette.hoverFill
+                            ) {
                                 _ = KeychainHelper.saveAPIKey(apiKeyInput)
-                                connectionStatus = apiKeyInput.isEmpty ? "已清除 API Key" : "已安全写入 Keychain"
+                                connectionStatus = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                    ? "已清除 API Key"
+                                    : "已安全保存到本机钥匙串"
                             }
                         }
 
-                        HStack {
-                            Text("快捷预设")
-                                .frame(width: 96, alignment: .leading)
-                            HStack(spacing: 8) {
-                                ForEach(OpenCodeEndpointPreset.all) { preset in
-                                    let isActive = coordinator.settings.openCodeBaseURL
-                                        .trimmingCharacters(in: CharacterSet(charactersIn: "/ ")) == preset.baseURL
-                                    Button {
-                                        let currentBase = coordinator.settings.openCodeBaseURL
-                                            .trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-                                        let styleChanged = coordinator.settings.openCodeAPIStyle != preset.apiStyle
-                                        let currentPreset = OpenCodeEndpointPreset.all.first(where: { $0.baseURL == currentBase })
-                                        coordinator.updateSettings { s in
-                                            s.openCodeAPIStyle = preset.apiStyle
-                                            s.openCodeBaseURL = preset.baseURL
-                                            if styleChanged
-                                                || s.openCodeFastModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                                || s.openCodeFastModel == "glm-5"
-                                                || s.openCodeFastModel == currentPreset?.fastModel {
-                                                s.openCodeFastModel = preset.fastModel
-                                            }
-                                            if styleChanged
-                                                || s.openCodeReviewModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                                || s.openCodeReviewModel == "kimi-k2.5"
-                                                || s.openCodeReviewModel == currentPreset?.reviewModel {
-                                                s.openCodeReviewModel = preset.reviewModel
-                                            }
-                                        }
-                                        connectionStatus = ""
-                                    } label: {
-                                        Text(preset.label)
-                                            .font(.system(size: 11, weight: .semibold))
-                                            .padding(.horizontal, 10)
-                                            .padding(.vertical, 5)
-                                            .background(
-                                                RoundedRectangle(cornerRadius: 7)
-                                                    .fill(isActive ? palette.accent : palette.selectedFill)
-                                            )
-                                            .foregroundColor(isActive ? .white : palette.primaryText)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                        }
-
-                        HStack {
-                            Text("接口风格")
-                                .frame(width: 96, alignment: .leading)
+                        HStack(spacing: 10) {
+                            Text("思考深度")
+                                .frame(width: 88, alignment: .leading)
                             Picker("", selection: Binding(
-                                get: { coordinator.settings.openCodeAPIStyle },
-                                set: { v in coordinator.updateSettings { $0.openCodeAPIStyle = v } }
+                                get: { coordinator.settings.openCodeReasoningEffort },
+                                set: { v in coordinator.updateSettings { $0.openCodeReasoningEffort = v } }
                             )) {
-                                ForEach(OpenCodeAPIStyle.allCases, id: \.self) { style in
-                                    Text(style.displayName).tag(style)
+                                ForEach(AIReasoningEffort.allCases, id: \.self) { effort in
+                                    Text(effort.displayName).tag(effort)
                                 }
                             }
-                            .labelsHidden()
+                            .pickerStyle(.segmented)
                         }
 
-                        HStack {
-                            Text("Base URL")
-                                .frame(width: 96, alignment: .leading)
-                            TextField("https://opencode.ai/inference/go/openai/v1", text: Binding(
-                                get: { coordinator.settings.openCodeBaseURL },
-                                set: { v in coordinator.updateSettings { $0.openCodeBaseURL = v } }
-                            ))
-                            .textFieldStyle(.roundedBorder)
-                        }
-
-                        HStack {
-                            Text("快记模型")
-                                .frame(width: 96, alignment: .leading)
-                            TextField("glm-5.3-flash", text: Binding(
-                                get: { coordinator.settings.openCodeFastModel },
-                                set: { v in coordinator.updateSettings { $0.openCodeFastModel = v } }
-                            ))
-                            .textFieldStyle(.roundedBorder)
-
-                            Text("复盘模型")
-                                .frame(width: 68, alignment: .trailing)
-                            TextField("glm-5.3", text: Binding(
-                                get: { coordinator.settings.openCodeReviewModel },
-                                set: { v in coordinator.updateSettings { $0.openCodeReviewModel = v } }
-                            ))
-                            .textFieldStyle(.roundedBorder)
-                        }
-
-                        Text("说明：已针对 OpenCode Go 订阅自动附带 x-opencode-session 与 User-Agent 请求头；推荐模型 glm-5.3-flash、glm-5.3、deepseek-v4.1-flash、kimi-k3。")
-                            .font(.system(size: 11))
-                            .foregroundColor(palette.secondaryText)
-                            .fixedSize(horizontal: false, vertical: true)
-
-                        HStack(alignment: .top) {
+                        HStack(alignment: .center, spacing: 10) {
                             Button {
                                 isTesting = true
                                 _ = KeychainHelper.saveAPIKey(apiKeyInput)
@@ -136,7 +68,11 @@ struct SettingsView: View {
                                     }
                                 }
                             } label: {
-                                if isTesting { ProgressView().controlSize(.small) } else { Text("测试连通性") }
+                                if isTesting {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Text("测试连接")
+                                }
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(palette.accent)
@@ -148,15 +84,140 @@ struct SettingsView: View {
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
+
+                        DisclosureGroup("高级连接设置", isExpanded: $showAdvancedAI) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack {
+                                    Text("快捷预设")
+                                        .frame(width: 88, alignment: .leading)
+                                    HStack(spacing: 6) {
+                                        ForEach(OpenCodeEndpointPreset.all) { preset in
+                                            let isActive = coordinator.settings.openCodeBaseURL
+                                                .trimmingCharacters(in: CharacterSet(charactersIn: "/ ")) == preset.baseURL
+                                            ApplePillButton(
+                                                title: preset.label,
+                                                textColor: isActive ? .white : palette.primaryText,
+                                                fill: isActive ? palette.accent : palette.selectedFill,
+                                                hoverFill: isActive ? palette.accent.opacity(0.88) : palette.hoverFill,
+                                                horizontalPadding: 10,
+                                                verticalPadding: 5,
+                                                fontSize: 11
+                                            ) {
+                                                let currentBase = coordinator.settings.openCodeBaseURL
+                                                    .trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+                                                let styleChanged = coordinator.settings.openCodeAPIStyle != preset.apiStyle
+                                                let currentPreset = OpenCodeEndpointPreset.all.first(where: { $0.baseURL == currentBase })
+                                                coordinator.updateSettings { s in
+                                                    s.openCodeAPIStyle = preset.apiStyle
+                                                    s.openCodeBaseURL = preset.baseURL
+                                                    if styleChanged
+                                                        || s.openCodeFastModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                                        || s.openCodeFastModel == "glm-5"
+                                                        || s.openCodeFastModel == currentPreset?.fastModel {
+                                                        s.openCodeFastModel = preset.fastModel
+                                                    }
+                                                    if styleChanged
+                                                        || s.openCodeReviewModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                                        || s.openCodeReviewModel == "kimi-k2.5"
+                                                        || s.openCodeReviewModel == currentPreset?.reviewModel {
+                                                        s.openCodeReviewModel = preset.reviewModel
+                                                    }
+                                                }
+                                                connectionStatus = ""
+                                            }
+                                        }
+                                    }
+                                }
+
+                                HStack {
+                                    Text("接口风格")
+                                        .frame(width: 88, alignment: .leading)
+                                    Picker("", selection: Binding(
+                                        get: { coordinator.settings.openCodeAPIStyle },
+                                        set: { v in coordinator.updateSettings { $0.openCodeAPIStyle = v } }
+                                    )) {
+                                        ForEach(OpenCodeAPIStyle.allCases, id: \.self) { style in
+                                            Text(style.displayName).tag(style)
+                                        }
+                                    }
+                                    .labelsHidden()
+                                }
+
+                                HStack {
+                                    Text("Base URL")
+                                        .frame(width: 88, alignment: .leading)
+                                    TextField("https://opencode.ai/inference/go/openai/v1", text: Binding(
+                                        get: { coordinator.settings.openCodeBaseURL },
+                                        set: { v in coordinator.updateSettings { $0.openCodeBaseURL = v } }
+                                    ))
+                                    .textFieldStyle(.roundedBorder)
+                                }
+
+                                HStack {
+                                    Text("快记模型")
+                                        .frame(width: 88, alignment: .leading)
+                                    TextField("glm-5.3-flash", text: Binding(
+                                        get: { coordinator.settings.openCodeFastModel },
+                                        set: { v in coordinator.updateSettings { $0.openCodeFastModel = v } }
+                                    ))
+                                    .textFieldStyle(.roundedBorder)
+
+                                    Text("复盘模型")
+                                        .frame(width: 66, alignment: .trailing)
+                                    TextField("glm-5.3", text: Binding(
+                                        get: { coordinator.settings.openCodeReviewModel },
+                                        set: { v in coordinator.updateSettings { $0.openCodeReviewModel = v } }
+                                    ))
+                                    .textFieldStyle(.roundedBorder)
+                                }
+                            }
+                            .padding(.top, 8)
+                        }
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(palette.secondaryText)
                     }
                 }
 
-                // 2. Appearance & Interaction
-                settingsCard(title: "外观主题与交互偏好") {
+                // 2. Feishu Calendar & Tasks Sync
+                settingsCard(title: "飞书日程与任务") {
                     VStack(alignment: .leading, spacing: 10) {
+                        Toggle("自动同步我的飞书日程和待办任务（每 5 分钟）", isOn: Binding(
+                            get: { coordinator.settings.feishuSyncEnabled },
+                            set: { v in
+                                coordinator.updateSettings { $0.feishuSyncEnabled = v }
+                                if v {
+                                    Task { await coordinator.syncFeishuNow(silent: true) }
+                                }
+                            }
+                        ))
+
+                        HStack(spacing: 10) {
+                            Text(coordinator.feishuStatusText)
+                                .font(.system(size: 12))
+                                .foregroundColor(palette.secondaryText)
+                            Spacer()
+                            Button {
+                                Task { await coordinator.syncFeishuNow(silent: false) }
+                            } label: {
+                                if coordinator.isSyncingFeishu {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Text("立即同步")
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(!coordinator.settings.feishuSyncEnabled || coordinator.isSyncingFeishu)
+                        }
+                    }
+                }
+
+                // 3. Appearance & Shortcut
+                settingsCard(title: "外观与快捷键") {
+                    VStack(alignment: .leading, spacing: 12) {
                         HStack {
-                            Text("界面主题")
-                                .frame(width: 96, alignment: .leading)
+                            Text("界面外观")
+                                .frame(width: 88, alignment: .leading)
                             Picker("", selection: Binding(
                                 get: { coordinator.settings.themeMode },
                                 set: { v in coordinator.updateSettings { $0.themeMode = v } }
@@ -169,42 +230,8 @@ struct SettingsView: View {
                         }
 
                         HStack {
-                            Text("双击宠物")
-                                .frame(width: 96, alignment: .leading)
-                            Picker("", selection: Binding(
-                                get: { coordinator.settings.doubleClickAction },
-                                set: { v in coordinator.updateSettings { $0.doubleClickAction = v } }
-                            )) {
-                                ForEach(DoubleClickAction.allCases, id: \.self) { act in
-                                    Text(act.displayName).tag(act)
-                                }
-                            }
-                            .pickerStyle(.segmented)
-                        }
-
-                        Toggle("鼠标悬停 0.8 秒显示极简任务摘要", isOn: Binding(
-                            get: { coordinator.settings.hoverSummaryEnabled },
-                            set: { v in coordinator.updateSettings { $0.hoverSummaryEnabled = v } }
-                        ))
-
-                        Toggle("钉住宠物位置（关闭则自动跟随当前活跃窗口顶栏/边缘）", isOn: Binding(
-                            get: { coordinator.settings.isPinned },
-                            set: { _ in coordinator.togglePinnedMode() }
-                        ))
-
-                        Toggle("允许宠物在窗口顶栏与 Dock 自主跑跳漫步", isOn: Binding(
-                            get: { coordinator.settings.autonomousRoamingEnabled },
-                            set: { v in coordinator.updateSettings { $0.autonomousRoamingEnabled = v } }
-                        ))
-
-                        Toggle("开启 V2 宠物 16 方向真实鼠标转头追视", isOn: Binding(
-                            get: { coordinator.settings.gaze16DirectionEnabled },
-                            set: { v in coordinator.updateSettings { $0.gaze16DirectionEnabled = v } }
-                        ))
-
-                        HStack {
-                            Text("全局快记热键")
-                                .frame(width: 96, alignment: .leading)
+                            Text("快记热键")
+                                .frame(width: 88, alignment: .leading)
                             Picker("", selection: Binding(
                                 get: {
                                     HotkeyPreset.all.first(where: {
@@ -224,67 +251,66 @@ struct SettingsView: View {
                             }
                             .labelsHidden()
                             .frame(width: 220)
-                            Text("切换即刻生效")
-                                .font(.system(size: 11))
-                                .foregroundColor(palette.secondaryText)
                         }
-                    }
-                }
 
-                // 3. Reminder Cadence
-                settingsCard(title: "分时段提醒与择机轻推") {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 16) {
-                            timeField("晨间简报", hour: Binding(
-                                get: { coordinator.settings.morningBriefHour },
-                                set: { v in coordinator.updateSettings { $0.morningBriefHour = v } }
-                            ), minute: Binding(
-                                get: { coordinator.settings.morningBriefMinute },
-                                set: { v in coordinator.updateSettings { $0.morningBriefMinute = v } }
-                            ))
-                            timeField("午后轻推", hour: Binding(
-                                get: { coordinator.settings.afternoonNudgeHour },
-                                set: { v in coordinator.updateSettings { $0.afternoonNudgeHour = v } }
-                            ), minute: Binding(
-                                get: { coordinator.settings.afternoonNudgeMinute },
-                                set: { v in coordinator.updateSettings { $0.afternoonNudgeMinute = v } }
-                            ))
-                            timeField("晚间结算", hour: Binding(
-                                get: { coordinator.settings.eveningReviewHour },
-                                set: { v in coordinator.updateSettings { $0.eveningReviewHour = v } }
-                            ), minute: Binding(
-                                get: { coordinator.settings.eveningReviewMinute },
-                                set: { v in coordinator.updateSettings { $0.eveningReviewMinute = v } }
-                            ))
-                        }
-                        Text("说明：普通提醒会自动避开连续打字、全屏视频与会议状态，等待自然停顿后弹出（无需任何录屏权限）。")
-                            .font(.system(size: 11.5))
-                            .foregroundColor(palette.secondaryText)
-                    }
-                }
-
-                // 4. Permissions, Backup & Launch
-                settingsCard(title: "系统权限、本地备份与启动") {
-                    VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            Text("辅助功能权限")
-                                .frame(width: 96, alignment: .leading)
-                            Text(hasAccessibility ? "已授权（支持活跃窗口顶栏精准贴附）" : "未授权（当前已优雅降级为屏幕边缘/桌面模式）")
-                                .font(.system(size: 12))
-                                .foregroundColor(hasAccessibility ? palette.success : palette.accent)
-                            Spacer()
-                            Button("刷新状态") {
-                                hasAccessibility = WindowTracker.hasAccessibilityPermission()
-                            }
-                            .controlSize(.small)
-                            if !hasAccessibility {
-                                Button("去系统设置开启") {
-                                    _ = WindowTracker.hasAccessibilityPermission(prompt: true)
-                                    WindowTracker.openAccessibilitySettings()
+                            Text("双击宠物")
+                                .frame(width: 88, alignment: .leading)
+                            Picker("", selection: Binding(
+                                get: { coordinator.settings.doubleClickAction },
+                                set: { v in coordinator.updateSettings { $0.doubleClickAction = v } }
+                            )) {
+                                ForEach(DoubleClickAction.allCases, id: \.self) { act in
+                                    Text(act.displayName).tag(act)
                                 }
-                                .controlSize(.small)
                             }
+                            .pickerStyle(.segmented)
                         }
+                    }
+                }
+
+                // 4. Pet Companion Behavior
+                settingsCard(title: "宠物陪伴") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 10) {
+                            Text("宠物大小")
+                                .frame(width: 88, alignment: .leading)
+                            ApplePillButton(title: "小", textColor: palette.primaryText, fill: palette.selectedFill, hoverFill: palette.hoverFill) {
+                                coordinator.setPetScale(0.75)
+                            }
+                            ApplePillButton(title: "中", textColor: palette.primaryText, fill: palette.selectedFill, hoverFill: palette.hoverFill) {
+                                coordinator.setPetScale(1.0)
+                            }
+                            ApplePillButton(title: "大", textColor: palette.primaryText, fill: palette.selectedFill, hoverFill: palette.hoverFill) {
+                                coordinator.setPetScale(1.35)
+                            }
+                            Slider(
+                                value: Binding(
+                                    get: { coordinator.settings.petScale },
+                                    set: { coordinator.setPetScale($0) }
+                                ),
+                                in: 0.5...1.8
+                            )
+                            Text("\(Int(coordinator.settings.petScale * 100))%")
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundColor(palette.secondaryText)
+                                .frame(width: 42, alignment: .trailing)
+                        }
+
+                        Toggle("固定在当前桌面位置（关闭则智能伴随当前窗口）", isOn: Binding(
+                            get: { coordinator.settings.isPinned },
+                            set: { _ in coordinator.togglePinnedMode() }
+                        ))
+
+                        Toggle("空闲时偶尔自己在桌面散步", isOn: Binding(
+                            get: { coordinator.settings.autonomousRoamingEnabled },
+                            set: { v in coordinator.updateSettings { $0.autonomousRoamingEnabled = v } }
+                        ))
+
+                        Toggle("鼠标停在宠物身上时显示今日小提示", isOn: Binding(
+                            get: { coordinator.settings.hoverSummaryEnabled },
+                            set: { v in coordinator.updateSettings { $0.hoverSummaryEnabled = v } }
+                        ))
 
                         Toggle("开机自动启动 DeskPals", isOn: Binding(
                             get: { launchAtLogin },
@@ -293,36 +319,114 @@ struct SettingsView: View {
                                 _ = LaunchAtLoginHelper.setEnabled(v)
                             }
                         ))
-
-                        HStack(spacing: 10) {
-                            Button("导出本地 JSON 备份") { exportBackup(asMarkdown: false) }
-                            Button("导出 Markdown 日报/周报") { exportBackup(asMarkdown: true) }
-                            if !exportNotice.isEmpty {
-                                Text(exportNotice)
-                                    .font(.system(size: 11.5))
-                                    .foregroundColor(palette.success)
-                            }
-                        }
                     }
                 }
+
+                // 5. Living-Pet Gentle Check-ins
+                settingsCard(title: "宠物轻声问候") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Toggle("在你打字停顿或切换工作时，轻声问候并提醒", isOn: Binding(
+                            get: { coordinator.settings.gentleCheckInsEnabled },
+                            set: { v in coordinator.updateSettings { $0.gentleCheckInsEnabled = v } }
+                        ))
+
+                        Text("全屏看视频、开会或专注打字时宠物会自动保持安静。")
+                            .font(.system(size: 11.5))
+                            .foregroundColor(palette.secondaryText)
+
+                        DisclosureGroup("调整问候时段", isExpanded: $showGreetingHours) {
+                            HStack(spacing: 16) {
+                                timeField("早上", hour: Binding(
+                                    get: { coordinator.settings.morningBriefHour },
+                                    set: { v in coordinator.updateSettings { $0.morningBriefHour = v } }
+                                ), minute: Binding(
+                                    get: { coordinator.settings.morningBriefMinute },
+                                    set: { v in coordinator.updateSettings { $0.morningBriefMinute = v } }
+                                ))
+                                timeField("下午", hour: Binding(
+                                    get: { coordinator.settings.afternoonNudgeHour },
+                                    set: { v in coordinator.updateSettings { $0.afternoonNudgeHour = v } }
+                                ), minute: Binding(
+                                    get: { coordinator.settings.afternoonNudgeMinute },
+                                    set: { v in coordinator.updateSettings { $0.afternoonNudgeMinute = v } }
+                                ))
+                                timeField("晚上", hour: Binding(
+                                    get: { coordinator.settings.eveningReviewHour },
+                                    set: { v in coordinator.updateSettings { $0.eveningReviewHour = v } }
+                                ), minute: Binding(
+                                    get: { coordinator.settings.eveningReviewMinute },
+                                    set: { v in coordinator.updateSettings { $0.eveningReviewMinute = v } }
+                                ))
+                            }
+                            .padding(.top, 6)
+                        }
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(palette.secondaryText)
+                    }
+                }
+
+                // 6. Permissions & Local Backup (collapsed)
+                settingsCard(title: "权限与数据备份") {
+                    DisclosureGroup("辅助功能权限与本地导出", isExpanded: $showSystemBackup) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Text("窗口贴附权限")
+                                    .frame(width: 88, alignment: .leading)
+                                Text(hasAccessibility ? "已开启" : "未开启（当前可正常停留在桌面边缘）")
+                                    .font(.system(size: 12))
+                                    .foregroundColor(hasAccessibility ? palette.success : palette.secondaryText)
+                                Spacer()
+                                Button("刷新") {
+                                    hasAccessibility = WindowTracker.hasAccessibilityPermission()
+                                }
+                                .controlSize(.small)
+                                if !hasAccessibility {
+                                    Button("去系统设置") {
+                                        _ = WindowTracker.hasAccessibilityPermission(prompt: true)
+                                        WindowTracker.openAccessibilitySettings()
+                                    }
+                                    .controlSize(.small)
+                                }
+                            }
+
+                            HStack(spacing: 10) {
+                                Button("导出 JSON 备份") { exportBackup(asMarkdown: false) }
+                                Button("导出 Markdown 周报") { exportBackup(asMarkdown: true) }
+                                if !exportNotice.isEmpty {
+                                    Text(exportNotice)
+                                        .font(.system(size: 11.5))
+                                        .foregroundColor(palette.success)
+                                }
+                            }
+                        }
+                        .padding(.top, 8)
+                    }
+                    .font(.system(size: 12.5, weight: .medium))
+                }
             }
-            .padding(20)
+            .padding(22)
         }
     }
 
     private func settingsCard<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             Text(title)
-                .font(.system(size: 13.5, weight: .bold))
+                .font(.system(size: 13.5, weight: .semibold))
                 .foregroundColor(palette.primaryText)
             content()
                 .font(.system(size: 12.5))
                 .foregroundColor(palette.primaryText)
         }
-        .padding(14)
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12).fill(palette.cardBackground))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(palette.border, lineWidth: 0.8))
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(palette.cardBackground)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(palette.border, lineWidth: 0.8)
+        )
     }
 
     private func timeField(_ label: String, hour: Binding<Int>, minute: Binding<Int>) -> some View {

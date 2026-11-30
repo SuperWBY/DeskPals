@@ -369,9 +369,23 @@ public enum ThemeMode: String, Codable, CaseIterable, Sendable {
 
     public var displayName: String {
         switch self {
-        case .warmPaper: return "暖白纸感"
-        case .dark: return "极简深色"
         case .system: return "跟随系统"
+        case .warmPaper: return "浅色"
+        case .dark: return "深色"
+        }
+    }
+}
+
+public enum AIReasoningEffort: String, Codable, CaseIterable, Sendable {
+    case low
+    case high
+    case max
+
+    public var displayName: String {
+        switch self {
+        case .low: return "极速（最低思考）"
+        case .high: return "均衡"
+        case .max: return "深度"
         }
     }
 }
@@ -479,6 +493,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var unlockedMilestoneBadges: [String]
     public var autonomousRoamingEnabled: Bool
     public var gaze16DirectionEnabled: Bool
+    public var openCodeReasoningEffort: AIReasoningEffort
+    public var gentleCheckInsEnabled: Bool
+    public var feishuSyncEnabled: Bool
 
     public init(
         selectedPetId: String = "lulu-capybara-2",
@@ -487,7 +504,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         pinnedScreenId: String? = nil,
         pinnedNormalizedX: Double = 0.88,
         pinnedNormalizedY: Double = 0.14,
-        themeMode: ThemeMode = .warmPaper,
+        themeMode: ThemeMode = .system,
         doubleClickAction: DoubleClickAction = .petHead,
         hoverSummaryEnabled: Bool = true,
         dndUntil: Date? = nil,
@@ -506,7 +523,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         hotkeyModifiers: UInt32 = 2048, // optionKey (0x0800)
         unlockedMilestoneBadges: [String] = [],
         autonomousRoamingEnabled: Bool = true,
-        gaze16DirectionEnabled: Bool = true
+        gaze16DirectionEnabled: Bool = true,
+        openCodeReasoningEffort: AIReasoningEffort = .low,
+        gentleCheckInsEnabled: Bool = true,
+        feishuSyncEnabled: Bool = true
     ) {
         self.selectedPetId = selectedPetId
         self.petScale = petScale
@@ -534,6 +554,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.unlockedMilestoneBadges = unlockedMilestoneBadges
         self.autonomousRoamingEnabled = autonomousRoamingEnabled
         self.gaze16DirectionEnabled = gaze16DirectionEnabled
+        self.openCodeReasoningEffort = openCodeReasoningEffort
+        self.gentleCheckInsEnabled = gentleCheckInsEnabled
+        self.feishuSyncEnabled = feishuSyncEnabled
     }
 
     public init(from decoder: Decoder) throws {
@@ -565,6 +588,116 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.unlockedMilestoneBadges = try c.decodeIfPresent([String].self, forKey: .unlockedMilestoneBadges) ?? d.unlockedMilestoneBadges
         self.autonomousRoamingEnabled = try c.decodeIfPresent(Bool.self, forKey: .autonomousRoamingEnabled) ?? d.autonomousRoamingEnabled
         self.gaze16DirectionEnabled = try c.decodeIfPresent(Bool.self, forKey: .gaze16DirectionEnabled) ?? d.gaze16DirectionEnabled
+        self.openCodeReasoningEffort = try c.decodeIfPresent(AIReasoningEffort.self, forKey: .openCodeReasoningEffort) ?? d.openCodeReasoningEffort
+        self.gentleCheckInsEnabled = try c.decodeIfPresent(Bool.self, forKey: .gentleCheckInsEnabled) ?? d.gentleCheckInsEnabled
+        self.feishuSyncEnabled = try c.decodeIfPresent(Bool.self, forKey: .feishuSyncEnabled) ?? d.feishuSyncEnabled
+    }
+}
+
+public enum FeishuItemKind: String, Codable, Equatable, Sendable {
+    case calendarEvent
+    case task
+}
+
+public struct FeishuExternalMeta: Codable, Equatable, Sendable {
+    public var kind: FeishuItemKind
+    public var externalId: String
+    public var appLink: String?
+    public var meetingURL: String?
+    public var organizerName: String?
+    public var endAt: Date?
+
+    public init(
+        kind: FeishuItemKind,
+        externalId: String,
+        appLink: String? = nil,
+        meetingURL: String? = nil,
+        organizerName: String? = nil,
+        endAt: Date? = nil
+    ) {
+        self.kind = kind
+        self.externalId = externalId
+        self.appLink = appLink
+        self.meetingURL = meetingURL
+        self.organizerName = organizerName
+        self.endAt = endAt
+    }
+}
+
+public struct QuickCaptureDraftSession: Codable, Equatable, Sendable {
+    public var sessionId: String
+    public var draftInputText: String
+    public var conversation: [AIChatMessage]
+    public var stageRaw: String
+    public var planSummary: String
+    public var planPetAck: String
+    public var clarificationQuestions: [AIClarificationQuestion]
+    public var selectedOptions: [Int: String]
+    public var drafts: [ParsedTaskDraft]
+    public var excludedDraftIndices: [Int]
+    public var updatedAt: Date
+    public var remindedUnfinishedAt: Date?
+
+    public init(
+        sessionId: String = "deskpals-qc-\(UUID().uuidString.lowercased())",
+        draftInputText: String = "",
+        conversation: [AIChatMessage] = [],
+        stageRaw: String = "idle",
+        planSummary: String = "",
+        planPetAck: String = "",
+        clarificationQuestions: [AIClarificationQuestion] = [],
+        selectedOptions: [Int: String] = [:],
+        drafts: [ParsedTaskDraft] = [],
+        excludedDraftIndices: [Int] = [],
+        updatedAt: Date = Date(),
+        remindedUnfinishedAt: Date? = nil
+    ) {
+        self.sessionId = sessionId
+        self.draftInputText = draftInputText
+        self.conversation = conversation
+        self.stageRaw = stageRaw
+        self.planSummary = planSummary
+        self.planPetAck = planPetAck
+        self.clarificationQuestions = clarificationQuestions
+        self.selectedOptions = selectedOptions
+        self.drafts = drafts
+        self.excludedDraftIndices = excludedDraftIndices
+        self.updatedAt = updatedAt
+        self.remindedUnfinishedAt = remindedUnfinishedAt
+    }
+
+    public static func empty() -> QuickCaptureDraftSession {
+        QuickCaptureDraftSession()
+    }
+
+    public var hasUnfinishedContent: Bool {
+        !draftInputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !drafts.isEmpty
+            || !clarificationQuestions.isEmpty
+            || !conversation.isEmpty
+    }
+
+    public var shortPreviewSnippet: String {
+        let raw: String
+        let trimmedInput = draftInputText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedInput.isEmpty {
+            raw = trimmedInput
+        } else if let firstUser = conversation.first(where: { $0.role == "user" })?.content
+            .trimmingCharacters(in: .whitespacesAndNewlines), !firstUser.isEmpty {
+            raw = firstUser
+        } else if let firstDraft = drafts.first?.title
+            .trimmingCharacters(in: .whitespacesAndNewlines), !firstDraft.isEmpty {
+            raw = firstDraft
+        } else {
+            return "几件事"
+        }
+
+        let firstLine = raw.components(separatedBy: .newlines).first?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? raw
+        if firstLine.count > 16 {
+            return String(firstLine.prefix(16)) + "…"
+        }
+        return firstLine
     }
 }
 

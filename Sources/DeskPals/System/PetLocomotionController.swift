@@ -30,19 +30,23 @@ final class PetLocomotionController {
 
     func startRoamingSchedule(provider: @escaping () -> (enabled: Bool, rangeX: ClosedRange<CGFloat>, y: CGFloat)?) {
         roamSchedulerTimer?.invalidate()
-        roamSchedulerTimer = Timer.scheduledTimer(withTimeInterval: 12.0, repeats: true) { [weak self] _ in
+        roamSchedulerTimer = Timer.scheduledTimer(withTimeInterval: 40.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, !self.isMoving, let info = provider(), info.enabled else { return }
+                // Stay calm ~65% of ticks instead of constantly pacing around
+                guard Int.random(in: 0..<100) < 35 else { return }
+
                 let span = info.rangeX.upperBound - info.rangeX.lowerBound
                 guard span > 65 else { return }
 
-                let candidateX = CGFloat.random(in: info.rangeX)
+                let step = CGFloat.random(in: 45...150) * (Bool.random() ? 1 : -1)
+                let candidateX = min(max(self.currentOrigin.x + step, info.rangeX.lowerBound), info.rangeX.upperBound)
                 let deltaX = abs(candidateX - self.currentOrigin.x)
-                guard deltaX > 36 else { return }
+                guard deltaX > 32 else { return }
 
-                let shouldHop = Int.random(in: 0..<5) == 0
+                let shouldHop = Int.random(in: 0..<10) == 0
                 if shouldHop {
-                    self.jump(from: self.currentOrigin, to: CGPoint(x: candidateX, y: info.y), arcHeight: 28)
+                    self.jump(from: self.currentOrigin, to: CGPoint(x: candidateX, y: info.y), arcHeight: 22)
                 } else {
                     self.walk(from: self.currentOrigin, to: CGPoint(x: candidateX, y: info.y))
                 }
@@ -60,9 +64,9 @@ final class PetLocomotionController {
             return
         }
 
-        // Across different window elevations -> playful parabolic jump!
-        if dy > 24 || dx > 420 {
-            jump(from: from, to: to, arcHeight: max(30, min(68, dy * 0.3 + 26)))
+        // Only hop across major window transitions; otherwise glide calmly
+        if dy > 90 || dx > 650 {
+            jump(from: from, to: to, arcHeight: max(26, min(56, dy * 0.25 + 22)))
         } else {
             walk(from: from, to: to)
         }
@@ -75,7 +79,7 @@ final class PetLocomotionController {
         targetOrigin = to
         isJumpingArc = false
         let distance = hypot(to.x - from.x, to.y - from.y)
-        moveDuration = max(0.35, min(3.2, TimeInterval(distance / 95.0)))
+        moveDuration = max(0.45, min(3.4, TimeInterval(distance / 65.0)))
         moveElapsed = 0
         isMoving = true
 
@@ -84,13 +88,13 @@ final class PetLocomotionController {
         startMotionTimer()
     }
 
-    func jump(from: CGPoint, to: CGPoint, arcHeight: CGFloat = 36) {
+    func jump(from: CGPoint, to: CGPoint, arcHeight: CGFloat = 28) {
         stopMotionTimer()
         startOrigin = from
         currentOrigin = from
         targetOrigin = to
         isJumpingArc = true
-        moveDuration = 0.55
+        moveDuration = 0.58
         moveElapsed = 0
         isMoving = true
         onLocomotionStateChanged?(.jump)
@@ -106,14 +110,14 @@ final class PetLocomotionController {
         }
     }
 
-    private func startMotionTimer(arcHeight: CGFloat = 34) {
-        let dt = 1.0 / 30.0
+    private func startMotionTimer(arcHeight: CGFloat = 28) {
+        let dt = 1.0 / 60.0
         moveTimer = Timer.scheduledTimer(withTimeInterval: dt, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
                 self.moveElapsed += dt
                 let rawT = min(1.0, self.moveElapsed / max(0.01, self.moveDuration))
-                let t = self.isJumpingArc ? rawT : (rawT < 0.5 ? 2 * rawT * rawT : 1 - pow(-2 * rawT + 2, 2) / 2)
+                let t = self.isJumpingArc ? rawT : (rawT < 0.5 ? 4 * rawT * rawT * rawT : 1 - pow(-2 * rawT + 2, 3) / 2)
 
                 var x = self.startOrigin.x + (self.targetOrigin.x - self.startOrigin.x) * CGFloat(t)
                 var y = self.startOrigin.y + (self.targetOrigin.y - self.startOrigin.y) * CGFloat(t)

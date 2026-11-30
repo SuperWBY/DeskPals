@@ -43,9 +43,14 @@ final class PetCanvasView: NSView {
     private var gaze16Enabled: Bool = true
 
     private var frameIndex: Int = 0
+    private var nextCycleResumeAt: Date = .distantPast
     private var animationTimer: Timer?
     private var hoverTimer: Timer?
+    private var hoverEntryTimer: Timer?
     private var rubTimeoutTimer: Timer?
+    private var springTimer: Timer?
+    private var springProgress: TimeInterval = 0
+    private var springIntensity: CGFloat = 0
 
     // 16-direction gaze & micro-physics
     private var lastPointerGlobalPoint: CGPoint = .zero
@@ -80,7 +85,9 @@ final class PetCanvasView: NSView {
     deinit {
         animationTimer?.invalidate()
         hoverTimer?.invalidate()
+        hoverEntryTimer?.invalidate()
         rubTimeoutTimer?.invalidate()
+        springTimer?.invalidate()
     }
 
     func update(
@@ -103,6 +110,7 @@ final class PetCanvasView: NSView {
 
         if stateChanged {
             frameIndex = 0
+            nextCycleResumeAt = .distantPast
             switch format {
             case .petdexAtlas(let cols, let rows, _, _, _):
                 currentSheet = nil
@@ -133,14 +141,27 @@ final class PetCanvasView: NSView {
     }
 
     func triggerSpringBounce(intensity: CGFloat = 0.14) {
-        springScaleY = 1.0 - intensity
-        needsDisplay = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) { [weak self] in
-            self?.springScaleY = 1.0 + intensity * 0.65
-            self?.needsDisplay = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) { [weak self] in
-                self?.springScaleY = 1.0
-                self?.needsDisplay = true
+        springTimer?.invalidate()
+        springProgress = 0
+        springIntensity = intensity
+        let duration: TimeInterval = 0.24
+        let dt = 1.0 / 60.0
+        springTimer = Timer.scheduledTimer(withTimeInterval: dt, repeats: true) { [weak self] timer in
+            guard let self else {
+                timer.invalidate()
+                return
+            }
+            self.springProgress += dt
+            let t = min(1.0, self.springProgress / duration)
+            // Smooth damped bounce curve: compress -> stretch -> settle
+            let damped = sin(t * .pi * 2.0) * (1.0 - t)
+            self.springScaleY = 1.0 - self.springIntensity * CGFloat(damped)
+            self.needsDisplay = true
+            if t >= 1.0 {
+                self.springScaleY = 1.0
+                self.needsDisplay = true
+                timer.invalidate()
+                self.springTimer = nil
             }
         }
     }
@@ -177,13 +198,20 @@ final class PetCanvasView: NSView {
 
         if opaqueHit && !isPointerInsideOpaqueArea {
             isPointerInsideOpaqueArea = true
-            onHoverStart?()
+            hoverEntryTimer?.invalidate()
+            hoverEntryTimer = Timer.scheduledTimer(withTimeInterval: 0.14, repeats: false) { [weak self] _ in
+                guard let self, self.isPointerInsideOpaqueArea else { return }
+                self.onHoverStart?()
+            }
             hoverTimer?.invalidate()
-            hoverTimer = Timer.scheduledTimer(withTimeInterval: 0.8, repeats: false) { [weak self] _ in
-                self?.onHoverSummaryRequested?()
+            hoverTimer = Timer.scheduledTimer(withTimeInterval: 0.85, repeats: false) { [weak self] _ in
+                guard let self, self.isPointerInsideOpaqueArea else { return }
+                self.onHoverSummaryRequested?()
             }
         } else if !opaqueHit && isPointerInsideOpaqueArea {
             isPointerInsideOpaqueArea = false
+            hoverEntryTimer?.invalidate()
+            hoverEntryTimer = nil
             hoverTimer?.invalidate()
             hoverTimer = nil
             endRubbingIfNeeded()
@@ -197,7 +225,7 @@ final class PetCanvasView: NSView {
               let resolvedState,
               let win = window,
               !isDraggingNow,
-              Date().timeIntervalSince(lastPointerMoveAt) < 2.5 else {
+              Date().timeIntervalSince(lastPointerMoveAt) < 1.6 else {
             activeLookCell = nil
             return
         }
@@ -210,7 +238,7 @@ final class PetCanvasView: NSView {
 
         let dx = Double(lastPointerGlobalPoint.x - win.frame.midX)
         let dy = Double(lastPointerGlobalPoint.y - win.frame.midY)
-        guard hypot(dx, dy) > 22.0 else {
+        guard hypot(dx, dy) > 28.0 else {
             activeLookCell = nil
             return
         }
@@ -256,24 +284,39 @@ final class PetCanvasView: NSView {
         guard let spec = resolvedState?.spec else { return }
         let interval = max(0.05, 1.0 / max(1.0, spec.fps))
         animationTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
-            guard let self, let spec = self.resolvedState?.spec else { return }
+            guard let self, let resolved = self.resolvedState else { return }
+            let spec = resolved.spec
 
-            // Expire 16-dir mouse look after 2.5s of pointer stillness to resume natural idle blinking
-            if self.activeLookCell != nil && Date().timeIntervalSince(self.lastPointerMoveAt) >= 2.5 {
+            // Expire 16-dir mouse look after 1.6s of pointer stillness to resume calm idle
+            if self.activeLookCell != nil && Date().timeIntervalSince(self.lastPointerMoveAt) >= 1.6 {
                 self.activeLookCell = nil
                 self.refreshCurrentFrameBitmap()
                 self.needsDisplay = true
             }
 
+            let now = Date()
+            if now < self.nextCycleResumeAt {
+                return
+            }
+
             let maxFrames: Int
-            if let atlas = self.currentAtlas, let row = self.resolvedState?.atlasRow, row < atlas.validFramesPerRow.count {
+            if let atlas = self.currentAtlas, let row = resolved.atlasRow, row < atlas.validFramesPerRow.count {
                 maxFrames = max(1, atlas.validFramesPerRow[row])
             } else {
                 maxFrames = max(1, spec.frames)
             }
 
             if spec.loop {
-                self.frameIndex = (self.frameIndex + 1) % maxFrames
+                let nextFrame = self.frameIndex + 1
+                if nextFrame >= maxFrames {
+                    self.frameIndex = 0
+                    if self.packageFormat.isPetdexAtlas,
+                       let holdRange = PetdexAtlasLayout.restHoldRange(for: resolved.resolvedState) {
+                        self.nextCycleResumeAt = now.addingTimeInterval(Double.random(in: holdRange))
+                    }
+                } else {
+                    self.frameIndex = nextFrame
+                }
             } else if self.frameIndex < maxFrames - 1 {
                 self.frameIndex += 1
             }

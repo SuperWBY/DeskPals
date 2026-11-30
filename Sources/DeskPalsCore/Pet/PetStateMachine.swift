@@ -107,9 +107,9 @@ public final class PetStateMachine: @unchecked Sendable {
             oneShotExpiresAt = nil
         }
 
-        // Tier 1: Urgent reminder
+        // Tier 1: Urgent reminder (friendly attentive wave, no harsh exclamation mark)
         if isUrgentReminding {
-            return PetStateSnapshot(state: .remind, badge: "❗", priorityTier: 1)
+            return PetStateSnapshot(state: .remind, badge: nil, priorityTier: 1)
         }
 
         // Tier 2: Dragging
@@ -125,7 +125,7 @@ public final class PetStateMachine: @unchecked Sendable {
             return PetStateSnapshot(state: .happy, badge: "❤️", priorityTier: 3)
         }
         if isGentleReminding {
-            return PetStateSnapshot(state: .remind, badge: "🔔", priorityTier: 3)
+            return PetStateSnapshot(state: .remind, badge: nil, priorityTier: 3)
         }
         if isHovering {
             return PetStateSnapshot(state: .hover, badge: nil, priorityTier: 3)
@@ -138,15 +138,12 @@ public final class PetStateMachine: @unchecked Sendable {
 
         // Tier 4: Focus timer accompaniment
         if isFocusing {
-            return PetStateSnapshot(state: .coding, badge: "⚡", priorityTier: 4)
+            return PetStateSnapshot(state: .coding, badge: nil, priorityTier: 4)
         }
 
-        // Tier 5: DND / Meeting / Overload
+        // Tier 5: DND / Meeting
         if isDND || appContext == .meeting {
             return PetStateSnapshot(state: .sleep, badge: "💤", priorityTier: 5)
-        }
-        if isOverloaded {
-            return PetStateSnapshot(state: .remind, badge: "💧", priorityTier: 5)
         }
 
         // Tier 6: Spatial anchor + Foreground App context
@@ -162,7 +159,7 @@ public final class PetStateMachine: @unchecked Sendable {
         case .browser:
             return PetStateSnapshot(state: .browser, badge: nil, priorityTier: 6)
         case .media:
-            return PetStateSnapshot(state: .media, badge: "🎵", priorityTier: 6)
+            return PetStateSnapshot(state: .media, badge: nil, priorityTier: 6)
         case .chat:
             if anchorMode == .windowTopEdge || anchorMode == .dockTopEdge {
                 return PetStateSnapshot(state: .sitEdge, badge: nil, priorityTier: 6)

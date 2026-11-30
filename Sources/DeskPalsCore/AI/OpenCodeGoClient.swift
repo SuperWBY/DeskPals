@@ -683,7 +683,8 @@ public final class OpenCodeGoClient: @unchecked Sendable {
         model: String,
         systemPrompt: String,
         messages: [AIChatMessage],
-        sessionId: String
+        sessionId: String,
+        includeReasoningEffort: Bool = true
     ) throws -> URLRequest {
         let base = settings.openCodeBaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         guard !base.isEmpty else { throw OpenCodeError.invalidEndpoint }
@@ -703,11 +704,14 @@ public final class OpenCodeGoClient: @unchecked Sendable {
             for msg in messages {
                 apiMessages.append(["role": msg.role, "content": msg.content])
             }
-            let body: [String: Any] = [
+            var body: [String: Any] = [
                 "model": model,
                 "temperature": 0.35,
                 "messages": apiMessages
             ]
+            if includeReasoningEffort {
+                body["reasoning_effort"] = settings.openCodeReasoningEffort.rawValue
+            }
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
             return req
 
@@ -765,13 +769,34 @@ public final class OpenCodeGoClient: @unchecked Sendable {
             model: model,
             systemPrompt: systemPrompt,
             messages: messages,
-            sessionId: sessionId
+            sessionId: sessionId,
+            includeReasoningEffort: true
         )
 
-        let (data, resp) = try await session.data(for: req)
+        var (data, resp) = try await session.data(for: req)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             let text = String(data: data, encoding: .utf8) ?? ""
-            throw OpenCodeError.httpStatus(http.statusCode, text)
+            let lower = text.lowercased()
+            if settings.openCodeAPIStyle == .openAICompatible,
+               http.statusCode == 400,
+               (lower.contains("reasoning_effort") || lower.contains("effort") || lower.contains("unknown parameter")) {
+                let retryReq = try Self.buildURLRequest(
+                    settings: settings,
+                    apiKey: apiKey,
+                    model: model,
+                    systemPrompt: systemPrompt,
+                    messages: messages,
+                    sessionId: sessionId,
+                    includeReasoningEffort: false
+                )
+                (data, resp) = try await session.data(for: retryReq)
+                if let retryHttp = resp as? HTTPURLResponse, !(200...299).contains(retryHttp.statusCode) {
+                    let retryText = String(data: data, encoding: .utf8) ?? ""
+                    throw OpenCodeError.httpStatus(retryHttp.statusCode, retryText)
+                }
+            } else {
+                throw OpenCodeError.httpStatus(http.statusCode, text)
+            }
         }
 
         switch settings.openCodeAPIStyle {
