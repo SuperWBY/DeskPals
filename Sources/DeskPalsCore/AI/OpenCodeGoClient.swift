@@ -515,6 +515,101 @@ public final class OpenCodeGoClient: @unchecked Sendable {
         }
     }
 
+    /// First-person companion line for 噜噜. Fast timeout; falls back to `PetSpeechLibrary`.
+    public func generateCompanionLine(
+        moment: PetSpeechLibrary.Moment,
+        persona: PersonaConfig,
+        settings: AppSettings,
+        apiKey: String?,
+        openTodayCount: Int = 0,
+        doneTodayCount: Int = 0,
+        nextTaskTitle: String? = nil,
+        completedTitle: String? = nil,
+        recentLines: [String] = [],
+        now: Date = Date()
+    ) async -> String {
+        let hour = Calendar.current.component(.hour, from: now)
+        let ctx = PetSpeechLibrary.SpeechContext(
+            openTodayCount: openTodayCount,
+            doneTodayCount: doneTodayCount,
+            nextTaskTitle: nextTaskTitle,
+            completedTitle: completedTitle,
+            hour: hour
+        )
+        let fallback = PetSpeechLibrary.line(
+            for: moment,
+            persona: persona.presetType,
+            context: ctx,
+            recentLines: recentLines
+        )
+        guard let key = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else {
+            return fallback
+        }
+
+        let momentHint: String
+        switch moment {
+        case .pokeInteract: momentHint = "用户轻轻点了你一下，请用第一人称回应互动"
+        case .popoverGreeting: momentHint = "用户打开了今日卡片，请用第一人称说一句温暖问候（像在跟他说话，不是仪表盘）"
+        case .morning: momentHint = "早上见面问候"
+        case .afternoon: momentHint = "下午轻声关心"
+        case .evening: momentHint = "晚间收尾问候"
+        case .idleCheckIn: momentHint = "用户空闲片刻，轻声打个招呼，不要催促"
+        case .taskComplete: momentHint = "用户刚完成一件事，真诚鼓励"
+        case .pinned: momentHint = "用户把你钉在桌面某处"
+        case .undatedNudge: momentHint = "轻声提起一件还没定时间的小事"
+        case .inboxNudge: momentHint = "轻声提起随手记里的一件小事"
+        }
+
+        let avoid = recentLines.suffix(8).joined(separator: " / ")
+        let contract = """
+        你是桌面宠物噜噜。用第一人称说一句中文气泡台词。
+        严格输出 JSON：{"message":"不超过40个汉字的温暖口语","petMood":"warm"}
+        要求：不指责、不催促、不像说明书；避免「待办/同步/顺延」等工具腔；不要重复近期台词。
+        仅输出 JSON。
+        """
+        let sys = PromptBuilder.buildSystemPrompt(
+            persona: persona,
+            memories: [],
+            includeMemories: false,
+            jsonContractInstruction: contract
+        )
+        let prompt = """
+        场景：\(momentHint)
+        当前时间小时：\(hour)
+        今日未完成：\(openTodayCount)，今日已完成：\(doneTodayCount)
+        下一件：\(nextTaskTitle ?? "无")
+        刚完成：\(completedTitle ?? "无")
+        近期台词（勿重复）：\(avoid.isEmpty ? "无" : avoid)
+        """
+
+        do {
+            let line: String = try await withThrowingTaskGroup(of: String.self) { group in
+                group.addTask {
+                    let raw = try await self.complete(
+                        settings: settings,
+                        apiKey: key,
+                        model: settings.openCodeFastModel,
+                        systemPrompt: sys,
+                        userPrompt: prompt
+                    )
+                    let res = try Self.decodeJSON(AIReminderCopyResult.self, from: raw)
+                    let trimmed = res.message.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return trimmed.isEmpty ? fallback : String(trimmed.prefix(40))
+                }
+                group.addTask {
+                    try await Task.sleep(nanoseconds: 2_800_000_000)
+                    throw OpenCodeError.emptyResponse
+                }
+                let first = try await group.next()!
+                group.cancelAll()
+                return first
+            }
+            return line
+        } catch {
+            return fallback
+        }
+    }
+
     public func generateWeeklyReview(
         tasks: [TaskItem],
         logs: [TaskCompletionLog],

@@ -150,5 +150,49 @@ final class DeskPalsCoreTests: XCTestCase {
         XCTAssertEqual(decoded.message, "写完这段记得喝水哦")
         XCTAssertEqual(decoded.petMood, "remind_gentle")
     }
+
+    func testClickDebouncerSingleDoesNotFireWhenDoubleFollows() {
+        var clock = Date(timeIntervalSince1970: 1_000)
+        let debouncer = ClickDebouncer(interval: 0.4, now: { clock })
+
+        XCTAssertEqual(debouncer.handleMouseUp(clickCount: 1), .waitForSingleConfirm)
+        XCTAssertTrue(debouncer.pendingSingleClick)
+        XCTAssertFalse(debouncer.confirmSingleClickIfDue(at: clock.addingTimeInterval(0.2)))
+
+        XCTAssertEqual(debouncer.handleMouseUp(clickCount: 2), .fireDoubleClick)
+        XCTAssertFalse(debouncer.pendingSingleClick)
+        XCTAssertFalse(debouncer.confirmSingleClickIfDue(at: clock.addingTimeInterval(0.5)))
+    }
+
+    func testClickDebouncerConfirmsSingleAfterInterval() {
+        var clock = Date(timeIntervalSince1970: 2_000)
+        let debouncer = ClickDebouncer(interval: 0.5, now: { clock })
+
+        XCTAssertEqual(debouncer.handleMouseUp(clickCount: 1), .waitForSingleConfirm)
+        clock = clock.addingTimeInterval(0.49)
+        XCTAssertFalse(debouncer.confirmSingleClickIfDue(at: clock))
+        clock = clock.addingTimeInterval(0.02)
+        XCTAssertTrue(debouncer.confirmSingleClickIfDue(at: clock))
+        // Confirmed only once
+        XCTAssertFalse(debouncer.confirmSingleClickIfDue(at: clock.addingTimeInterval(1)))
+    }
+
+    func testPetSpeechLibraryAvoidsRecentRepeats() {
+        let ctx = PetSpeechLibrary.SpeechContext(openTodayCount: 2, nextTaskTitle: "写周报", seed: "a")
+        let first = PetSpeechLibrary.line(for: .popoverGreeting, persona: .gentle, context: ctx, recentLines: [])
+        XCTAssertFalse(first.isEmpty)
+        XCTAssertLessThanOrEqual(first.count, 40)
+
+        let poked = PetSpeechLibrary.line(
+            for: .pokeInteract,
+            persona: .gentle,
+            context: PetSpeechLibrary.SpeechContext(seed: "b"),
+            recentLines: ["蹭蹭～我在这儿陪你。", "嘿嘿，被你发现啦。", "嗯嗯，我听着呢～"]
+        )
+        XCTAssertEqual(poked, "摸摸头，今天也慢慢来。")
+
+        XCTAssertEqual(DoubleClickAction.petHead.settingsHint.contains("单击"), true)
+        XCTAssertEqual(DoubleClickAction.petHead.settingsHint.contains("双击"), true)
+    }
 }
 #endif

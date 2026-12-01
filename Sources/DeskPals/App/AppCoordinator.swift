@@ -58,6 +58,7 @@ final class AppCoordinator: ObservableObject {
     private var contextDebounceWorkItem: DispatchWorkItem?
     private var isFullscreenWindowActive = false
     private var appJustSwitchedFlag = false
+    private var recentSpeechLines: [String] = []
 
     var currentPet: LoadedPetPack? {
         petPacks.first(where: { $0.id == settings.selectedPetId }) ?? petPacks.first
@@ -180,20 +181,15 @@ final class AppCoordinator: ObservableObject {
     private func configureCallbacks() {
         let canvas = petPanel.canvasView
 
+        // Single-click: interact with 噜噜 (debounced in PetCanvasView).
+        // Double-click: open/toggle today's card.
         canvas.onSingleClick = { [weak self] in
-            guard let self else { return }
-            self.todayPopover.toggle(nearPetFrame: self.petPanel.panel.frame)
+            self?.interactWithPet()
         }
 
         canvas.onDoubleClick = { [weak self] in
             guard let self else { return }
-            if self.settings.doubleClickAction == .quickCapture {
-                self.toggleQuickCapture()
-            } else {
-                self.stateMachine.triggerOneShot(.happy, badge: "❤️", duration: 2.2)
-                self.refreshPetSprite()
-                self.showQuickPetBubble("蹭蹭你～今天一起稳稳推进！")
-            }
+            self.todayPopover.toggle(nearPetFrame: self.petPanel.panel.frame)
         }
 
         canvas.onHoverStart = { [weak self] in
@@ -1165,20 +1161,127 @@ final class AppCoordinator: ObservableObject {
         )
     }
 
-    private func showQuickPetBubble(_ text: String) {
+    func interactWithPet() {
+        stateMachine.triggerOneShot(.happy, badge: "❤️", duration: 2.2)
+        refreshPetSprite()
+        petPanel.canvasView.triggerSpringBounce(intensity: 0.12)
+        speakMoment(.pokeInteract, autoDismiss: 4.5)
+    }
+
+    /// Warm first-person greeting for the today card header (AI with offline fallback).
+    func refreshPopoverGreeting(completion: @escaping (String) -> Void) {
+        let ctx = currentSpeechContext()
+        let fallback = PetSpeechLibrary.line(
+            for: .popoverGreeting,
+            persona: currentPersona.presetType,
+            context: ctx,
+            recentLines: recentSpeechLines
+        )
+        completion(fallback)
+        rememberSpeechLine(fallback)
+
+        guard hasConfiguredAPIKey else { return }
+        let persona = currentPersona
+        let settingsSnap = settings
+        let key = KeychainHelper.loadAPIKey()
+        let openCount = ctx.openTodayCount
+        let doneCount = ctx.doneTodayCount
+        let nextTitle = ctx.nextTaskTitle
+        let recent = recentSpeechLines
+        Task {
+            let line = await self.aiClient.generateCompanionLine(
+                moment: .popoverGreeting,
+                persona: persona,
+                settings: settingsSnap,
+                apiKey: key,
+                openTodayCount: openCount,
+                doneTodayCount: doneCount,
+                nextTaskTitle: nextTitle,
+                recentLines: recent
+            )
+            await MainActor.run {
+                if line != fallback {
+                    self.rememberSpeechLine(line)
+                    completion(line)
+                }
+            }
+        }
+    }
+
+    private func rememberSpeechLine(_ line: String) {
+        recentSpeechLines.append(line)
+        if recentSpeechLines.count > 24 {
+            recentSpeechLines.removeFirst(recentSpeechLines.count - 24)
+        }
+    }
+
+    private func currentSpeechContext() -> PetSpeechLibrary.SpeechContext {
+        let openToday = tasks.filter { ($0.status == .todo || $0.status == .inProgress) && $0.bucket == .today }
+        let doneToday = tasks.filter {
+            $0.status == .done && ($0.completedAt.map { Calendar.current.isDateInToday($0) } ?? false)
+        }
+        let next = openToday.sorted {
+            ($0.effectiveTargetDate ?? .distantFuture) < ($1.effectiveTargetDate ?? .distantFuture)
+        }.first
+        return PetSpeechLibrary.SpeechContext(
+            openTodayCount: openToday.count,
+            doneTodayCount: doneToday.count,
+            nextTaskTitle: next?.title,
+            hour: Calendar.current.component(.hour, from: Date())
+        )
+    }
+
+    private func speakMoment(_ moment: PetSpeechLibrary.Moment, autoDismiss: TimeInterval = 5.5) {
+        let ctx = currentSpeechContext()
+        let fallback = PetSpeechLibrary.line(
+            for: moment,
+            persona: currentPersona.presetType,
+            context: ctx,
+            recentLines: recentSpeechLines
+        )
+        showQuickPetBubble(fallback, autoDismiss: autoDismiss)
+        rememberSpeechLine(fallback)
+
+        guard hasConfiguredAPIKey else { return }
+        let persona = currentPersona
+        let settingsSnap = settings
+        let key = KeychainHelper.loadAPIKey()
+        let recent = recentSpeechLines
+        Task {
+            let line = await self.aiClient.generateCompanionLine(
+                moment: moment,
+                persona: persona,
+                settings: settingsSnap,
+                apiKey: key,
+                openTodayCount: ctx.openTodayCount,
+                doneTodayCount: ctx.doneTodayCount,
+                nextTaskTitle: ctx.nextTaskTitle,
+                completedTitle: ctx.completedTitle,
+                recentLines: recent
+            )
+            await MainActor.run {
+                if line != fallback {
+                    self.rememberSpeechLine(line)
+                    self.showQuickPetBubble(line, autoDismiss: autoDismiss)
+                }
+            }
+        }
+    }
+
+    private func showQuickPetBubble(_ text: String, autoDismiss: TimeInterval = 5.5) {
         bubblePanel.showBubble(
             message: text,
             task: nil,
             nearPetFrame: petPanel.panel.frame,
             theme: settings.themeMode,
-            autoDismissSeconds: 5.5
+            autoDismissSeconds: autoDismiss
         )
     }
 
     private func buildContextMenu() -> NSMenu {
         let menu = NSMenu()
         menu.addItem(withTitle: "快速记一条 (\(hotkeyDisplayLabel))", action: #selector(menuQuickCapture), keyEquivalent: "").target = self
-        menu.addItem(withTitle: "查看今日任务", action: #selector(menuTodayCard), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "今日卡片（双击宠物）", action: #selector(menuTodayCard), keyEquivalent: "").target = self
         menu.addItem(withTitle: "打开完整工作台 & 宠物库", action: #selector(menuMainWindow), keyEquivalent: "").target = self
         menu.addItem(.separator())
 

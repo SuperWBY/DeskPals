@@ -47,18 +47,21 @@ struct AppleIconButton: View {
     let tint: Color
     let hoverFill: Color
     var iconSize: CGFloat = 13
+    /// Apple HIG minimum tappable size is 28×28 pt.
     var buttonSize: CGFloat = 28
     var helpText: String? = nil
     let action: () -> Void
 
     @State private var isHovered = false
 
+    private var hitSize: CGFloat { max(28, buttonSize) }
+
     var body: some View {
         Button(action: action) {
             Image(systemName: systemName)
                 .font(.system(size: iconSize, weight: .medium))
                 .foregroundColor(tint)
-                .frame(width: buttonSize, height: buttonSize)
+                .frame(width: hitSize, height: hitSize)
                 .background(
                     RoundedRectangle(cornerRadius: 7)
                         .fill(isHovered ? hoverFill : Color.clear)
@@ -66,6 +69,8 @@ struct AppleIconButton: View {
                 .contentShape(RoundedRectangle(cornerRadius: 7))
         }
         .buttonStyle(.plain)
+        .frame(minWidth: 28, minHeight: 28)
+        .contentShape(Rectangle())
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.12)) {
                 isHovered = hovering
@@ -84,6 +89,7 @@ struct ApplePillButton: View {
     var horizontalPadding: CGFloat = 11
     var verticalPadding: CGFloat = 5
     var fontSize: CGFloat = 11.5
+    var minHeight: CGFloat = 28
     let action: () -> Void
 
     @State private var isHovered = false
@@ -101,6 +107,7 @@ struct ApplePillButton: View {
             .foregroundColor(textColor)
             .padding(.horizontal, horizontalPadding)
             .padding(.vertical, verticalPadding)
+            .frame(minHeight: max(28, minHeight))
             .background(
                 RoundedRectangle(cornerRadius: 8)
                     .fill(isHovered ? hoverFill : fill)
@@ -108,6 +115,8 @@ struct ApplePillButton: View {
             .contentShape(RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.plain)
+        .frame(minHeight: 28)
+        .contentShape(Rectangle())
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.12)) {
                 isHovered = hovering
@@ -160,7 +169,7 @@ struct AppleCollapsibleSection<Content: View>: View {
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 7)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
                 .background(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(isHovered ? palette.selectedFill : palette.selectedFill.opacity(0.45))
@@ -168,6 +177,8 @@ struct AppleCollapsibleSection<Content: View>: View {
                 .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
             .buttonStyle(.plain)
+            .frame(minHeight: 28)
+            .contentShape(Rectangle())
             .onHover { hovering in
                 withAnimation(.easeOut(duration: 0.12)) {
                     isHovered = hovering

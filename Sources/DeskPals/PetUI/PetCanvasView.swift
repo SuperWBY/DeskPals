@@ -69,6 +69,8 @@ final class PetCanvasView: NSView {
     private var rubAccumulatedDistance: CGFloat = 0
     private var lastRubPoint: CGPoint?
     private var isRubbingActive = false
+    private lazy var clickDebouncer = ClickDebouncer(interval: NSEvent.doubleClickInterval)
+    private var singleClickConfirmTimer: Timer?
 
     override var isOpaque: Bool { false }
 
@@ -88,6 +90,7 @@ final class PetCanvasView: NSView {
         hoverEntryTimer?.invalidate()
         rubTimeoutTimer?.invalidate()
         springTimer?.invalidate()
+        singleClickConfirmTimer?.invalidate()
     }
 
     func update(
@@ -524,12 +527,23 @@ final class PetCanvasView: NSView {
             return
         }
 
-        if event.clickCount == 2 {
+        // Debounce single-click so a double-click does not also fire interact.
+        switch clickDebouncer.handleMouseUp(clickCount: event.clickCount) {
+        case .fireDoubleClick:
+            singleClickConfirmTimer?.invalidate()
+            singleClickConfirmTimer = nil
             triggerSpringBounce(intensity: 0.18)
             onDoubleClick?()
-        } else if event.clickCount == 1 {
-            triggerSpringBounce(intensity: 0.10)
-            onSingleClick?()
+        case .waitForSingleConfirm:
+            singleClickConfirmTimer?.invalidate()
+            let interval = NSEvent.doubleClickInterval
+            singleClickConfirmTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
+                guard let self, self.clickDebouncer.confirmSingleClickIfDue() else { return }
+                self.triggerSpringBounce(intensity: 0.10)
+                self.onSingleClick?()
+            }
+        case .ignore:
+            break
         }
     }
 

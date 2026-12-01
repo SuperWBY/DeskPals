@@ -390,15 +390,22 @@ public enum AIReasoningEffort: String, Codable, CaseIterable, Sendable {
     }
 }
 
+/// Legacy preference key retained for settings migration.
+/// Click routing is fixed: single-click = pet interact, double-click = today card.
+/// `quickCapture` remains available only via hotkey / menu.
 public enum DoubleClickAction: String, Codable, CaseIterable, Sendable {
     case petHead
     case quickCapture
 
     public var displayName: String {
         switch self {
-        case .petHead: return "摸头互动"
-        case .quickCapture: return "打开快记栏"
+        case .petHead: return "单击互动 · 双击今日卡片"
+        case .quickCapture: return "单击互动 · 快记请用热键"
         }
+    }
+
+    public var settingsHint: String {
+        "单击和噜噜互动；双击打开今日卡片。快记请用全局热键。"
     }
 }
 

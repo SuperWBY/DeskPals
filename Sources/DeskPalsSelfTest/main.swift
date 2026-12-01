@@ -40,7 +40,8 @@ struct DeskPalsSelfTest {
             ("testQuickCaptureDraftSessionPersistenceAndSnippet", testQuickCaptureDraftSessionPersistenceAndSnippet),
             ("testFeishuAgendaAndTasksJSONParsing", testFeishuAgendaAndTasksJSONParsing),
             ("testReminderEngineLivingPetCopyAndGentleToggle", testReminderEngineLivingPetCopyAndGentleToggle),
-            ("testFeishuEndedMeetingAutoCompletes", testFeishuEndedMeetingAutoCompletes)
+            ("testFeishuEndedMeetingAutoCompletes", testFeishuEndedMeetingAutoCompletes),
+            ("testClickDebouncerAndPetSpeechLibrary", testClickDebouncerAndPetSpeechLibrary)
         ]
 
         var passed = 0
@@ -588,5 +589,30 @@ struct DeskPalsSelfTest {
         try assertTrue(items[0].task.completedAt != nil, "ended meeting has completedAt")
         try assertEqual(items[1].task.status, .todo, "upcoming meeting stays todo")
         try assertTrue(items[1].task.completedAt == nil, "upcoming meeting has nil completedAt")
+    }
+
+    static func testClickDebouncerAndPetSpeechLibrary() throws {
+        var clock = Date(timeIntervalSince1970: 5_000)
+        let debouncer = ClickDebouncer(interval: 0.4, now: { clock })
+        try assertEqual(debouncer.handleMouseUp(clickCount: 1), .waitForSingleConfirm, "arm single")
+        try assertTrue(debouncer.pendingSingleClick, "pending after first click")
+        try assertEqual(debouncer.handleMouseUp(clickCount: 2), .fireDoubleClick, "double cancels single")
+        try assertTrue(!debouncer.pendingSingleClick, "pending cleared on double")
+        try assertTrue(!debouncer.confirmSingleClickIfDue(at: clock.addingTimeInterval(1)), "no late single fire")
+
+        clock = Date(timeIntervalSince1970: 6_000)
+        let single = ClickDebouncer(interval: 0.5, now: { clock })
+        _ = single.handleMouseUp(clickCount: 1)
+        clock = clock.addingTimeInterval(0.5)
+        try assertTrue(single.confirmSingleClickIfDue(at: clock), "confirm after interval")
+
+        let line = PetSpeechLibrary.line(
+            for: .popoverGreeting,
+            persona: .gentle,
+            context: PetSpeechLibrary.SpeechContext(openTodayCount: 1, nextTaskTitle: "散步", seed: "x")
+        )
+        try assertTrue(!line.isEmpty, "greeting non-empty")
+        try assertTrue(line.count <= 40, "greeting short")
+        try assertTrue(DoubleClickAction.petHead.settingsHint.contains("单击"), "settings hint mentions single click")
     }
 }

@@ -255,18 +255,19 @@ struct SettingsView: View {
                             .frame(width: 220)
                         }
 
-                        HStack {
-                            Text("双击宠物")
-                                .frame(width: 88, alignment: .leading)
-                            Picker("", selection: Binding(
-                                get: { coordinator.settings.doubleClickAction },
-                                set: { v in coordinator.updateSettings { $0.doubleClickAction = v } }
-                            )) {
-                                ForEach(DoubleClickAction.allCases, id: \.self) { act in
-                                    Text(act.displayName).tag(act)
-                                }
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(alignment: .top) {
+                                Text("点击宠物")
+                                    .frame(width: 88, alignment: .leading)
+                                Text(DoubleClickAction.petHead.settingsHint)
+                                    .font(.system(size: 12))
+                                    .foregroundColor(palette.secondaryText)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
-                            .pickerStyle(.segmented)
+                            Text("快记请用上方热键；右键菜单也可打开今日卡片。")
+                                .font(.system(size: 11))
+                                .foregroundColor(palette.secondaryText.opacity(0.9))
+                                .padding(.leading, 88)
                         }
                     }
                 }
