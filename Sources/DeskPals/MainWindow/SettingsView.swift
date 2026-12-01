@@ -13,6 +13,7 @@ struct SettingsView: View {
     @State private var showAdvancedAI: Bool = false
     @State private var showGreetingHours: Bool = false
     @State private var showSystemBackup: Bool = false
+    @State private var keychainDenied: Bool = KeychainHelper.wasAccessDeniedThisSession
 
     private var palette: ThemePalette {
         ThemePalette.resolve(coordinator.settings.themeMode)
@@ -35,11 +36,56 @@ struct SettingsView: View {
                                 fill: palette.selectedFill,
                                 hoverFill: palette.hoverFill
                             ) {
-                                _ = KeychainHelper.saveAPIKey(apiKeyInput)
-                                connectionStatus = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                    ? "已清除 API Key"
-                                    : "已安全保存到本机钥匙串"
+                                let ok = KeychainHelper.saveAPIKey(apiKeyInput)
+                                keychainDenied = KeychainHelper.wasAccessDeniedThisSession
+                                if ok {
+                                    connectionStatus = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                        ? "已清除 API Key"
+                                        : "已安全保存到本机钥匙串"
+                                } else {
+                                    connectionStatus = "保存到钥匙串失败，请再试一次"
+                                }
                             }
+                        }
+
+                        if keychainDenied {
+                            HStack(alignment: .top, spacing: 10) {
+                                Image(systemName: "key.fill")
+                                    .foregroundColor(palette.accent)
+                                    .frame(width: 28, height: 28)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("这次没读到钥匙串里的 Key（可能点了取消）。噜噜会先用本地暖心台词陪你，不会反复弹窗。")
+                                        .font(.system(size: 12))
+                                        .foregroundColor(palette.secondaryText)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    ApplePillButton(
+                                        title: "重试读取钥匙串",
+                                        textColor: .white,
+                                        fill: palette.accent,
+                                        hoverFill: palette.accent.opacity(0.86),
+                                        horizontalPadding: 10,
+                                        verticalPadding: 6,
+                                        fontSize: 11.5,
+                                        minHeight: 28
+                                    ) {
+                                        if let key = KeychainHelper.retryLoadAPIKey() {
+                                            apiKeyInput = key
+                                            keychainDenied = false
+                                            connectionStatus = "已重新读取 API Key"
+                                        } else {
+                                            keychainDenied = KeychainHelper.wasAccessDeniedThisSession
+                                            connectionStatus = keychainDenied
+                                                ? "仍未授权钥匙串访问"
+                                                : "钥匙串里还没有 API Key"
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(10)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(palette.accent.opacity(0.10))
+                            )
                         }
 
                         HStack(spacing: 10) {
