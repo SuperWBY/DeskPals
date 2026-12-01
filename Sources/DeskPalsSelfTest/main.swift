@@ -45,12 +45,27 @@ struct DeskPalsSelfTest {
         ]
 
         var passed = 0
+        var failures: [(String, String)] = []
         for (name, fn) in tests {
-            try fn()
-            passed += 1
-            print("PASS: \(name)")
+            do {
+                try fn()
+                passed += 1
+                print("PASS: \(name)")
+            } catch {
+                let detail = (error as? TestFailure)?.description ?? error.localizedDescription
+                failures.append((name, detail))
+                print("FAIL: \(name) — \(detail)")
+            }
         }
-        print("All \(passed)/\(tests.count) DeskPalsCore self-tests passed.")
+        if failures.isEmpty {
+            print("All \(passed)/\(tests.count) DeskPalsCore self-tests passed.")
+        } else {
+            print("\(passed)/\(tests.count) passed, \(failures.count) failed:")
+            for (name, detail) in failures {
+                print("  • \(name): \(detail)")
+            }
+            throw TestFailure(description: "\(failures.count) self-test(s) failed")
+        }
     }
 
     static func testSQLiteStoreCRUDAndLogsAndMemories() throws {
@@ -92,13 +107,18 @@ struct DeskPalsSelfTest {
         let d1 = urgent.drafts[0]
         try assertEqual(d1.priority, .high, "urgent priority")
         try assertTrue(d1.isHardDeadline, "urgent hard deadline")
+        // Must stay .scheduled relative to injected `base` (2026-11-30), even if the real clock is already Dec 1.
         try assertEqual(d1.bucket, .scheduled, "urgent bucket")
         if let dt = d1.scheduledStart {
             try assertEqual(cal.component(.day, from: dt), 1, "tomorrow day")
             try assertEqual(cal.component(.hour, from: dt), 15, "3pm hour")
+            try assertTrue(!cal.isDate(dt, inSameDayAs: base), "tomorrow not same day as base")
         } else {
             throw TestFailure(description: "Missing scheduledStart")
         }
+
+        let todayItem = LocalFallbackParser.parse("今天下午4点开会", now: base, calendar: cal)
+        try assertEqual(todayItem.drafts.first?.bucket, .today, "today bucket vs injected now")
 
         let weekly = LocalFallbackParser.parse("每周三晚上8点健身", now: base, calendar: cal)
         try assertEqual(weekly.drafts.first?.recurrence?.frequency, .weekly, "weekly frequency")
