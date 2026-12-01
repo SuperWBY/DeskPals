@@ -359,6 +359,15 @@ public final class SQLiteStore: @unchecked Sendable {
         try insertCompletionLog(log)
     }
 
+    /// Restore a just-completed task (「我点错了」). Best-effort removes matching completion logs.
+    public func uncompleteTask(_ task: TaskItem) throws {
+        var updated = task
+        updated.status = .todo
+        updated.completedAt = nil
+        try upsertTask(updated)
+        try deleteCompletionLogs(forTaskId: task.id)
+    }
+
     public func deferTask(_ task: TaskItem, byMinutes minutes: Int? = nil, toDate: Date? = nil) throws -> TaskItem {
         var updated = task
         updated.deferCount += 1
@@ -467,6 +476,21 @@ public final class SQLiteStore: @unchecked Sendable {
             sqlite3_bind_double(stmt, 5, log.completedAt.timeIntervalSince1970)
             sqlite3_bind_int(stmt, 6, Int32(log.actualDurationMin))
             bindText(stmt, index: 7, value: log.source)
+            guard sqlite3_step(stmt) == SQLITE_DONE else {
+                throw SQLiteStoreError.stepFailed(String(cString: sqlite3_errmsg(db)))
+            }
+        }
+    }
+
+    public func deleteCompletionLogs(forTaskId taskId: UUID) throws {
+        let sql = "DELETE FROM completion_logs WHERE task_id = ?;"
+        try queue.sync {
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+                throw SQLiteStoreError.prepareFailed(String(cString: sqlite3_errmsg(db)))
+            }
+            defer { sqlite3_finalize(stmt) }
+            bindText(stmt, index: 1, value: taskId.uuidString)
             guard sqlite3_step(stmt) == SQLITE_DONE else {
                 throw SQLiteStoreError.stepFailed(String(cString: sqlite3_errmsg(db)))
             }

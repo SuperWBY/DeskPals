@@ -37,6 +37,14 @@ final class PetPanelController {
         panel.orderFrontRegardless()
     }
 
+    func hide() {
+        panel.orderOut(nil)
+    }
+
+    var isVisible: Bool {
+        panel.isVisible
+    }
+
     func setSize(_ size: CGSize, anchorOrigin: CGPoint? = nil) {
         var frame = panel.frame
         let oldCenterX = frame.midX

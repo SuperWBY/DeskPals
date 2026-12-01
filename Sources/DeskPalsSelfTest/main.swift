@@ -42,7 +42,8 @@ struct DeskPalsSelfTest {
             ("testReminderEngineLivingPetCopyAndGentleToggle", testReminderEngineLivingPetCopyAndGentleToggle),
             ("testFeishuEndedMeetingAutoCompletes", testFeishuEndedMeetingAutoCompletes),
             ("testClickDebouncerAndPetSpeechLibrary", testClickDebouncerAndPetSpeechLibrary),
-            ("testReminderQueueDeliveryAndCatchUp", testReminderQueueDeliveryAndCatchUp)
+            ("testReminderQueueDeliveryAndCatchUp", testReminderQueueDeliveryAndCatchUp),
+            ("testUncompleteTaskUndo", testUncompleteTaskUndo)
         ]
 
         var passed = 0
@@ -687,5 +688,22 @@ struct DeskPalsSelfTest {
         )
         try assertEqual(free.toDeliver.count, 1, "speaks when free")
         try assertEqual(AppSettings().companionChatterFrequency, .occasional, "default occasional")
+    }
+
+    static func testUncompleteTaskUndo() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("deskpals-undo-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try SQLiteStore(databaseURL: dir.appendingPathComponent("test.sqlite"))
+        let task = TaskItem(title: "误点完成", bucket: .today)
+        try store.upsertTask(task)
+        try store.markTaskCompleted(task, source: "card")
+        var fetched = try store.fetchAllTasks()
+        try assertEqual(fetched.first?.status, .done, "completed")
+        try store.uncompleteTask(task)
+        fetched = try store.fetchAllTasks()
+        try assertEqual(fetched.first?.status, .todo, "restored todo")
+        try assertTrue(fetched.first?.completedAt == nil, "cleared completedAt")
+        let logs = try store.fetchCompletionLogs()
+        try assertEqual(logs.count, 0, "completion logs removed")
     }
 }

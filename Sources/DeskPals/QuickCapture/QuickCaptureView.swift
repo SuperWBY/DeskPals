@@ -136,7 +136,7 @@ struct QuickCaptureView: View {
     private var inputPlaceholder: String {
         switch stage {
         case .idle:
-            return "记一段话或几件事（如：明天交设计稿、抽空约牙医）· ? 问AI · / 指令"
+            return "回车立刻记下（AI 后台整理可撤销）· ? 问AI · / 指令"
         case .analyzing:
             return "正在快速梳理你的安排..."
         case .clarifying:
@@ -844,15 +844,11 @@ struct QuickCaptureView: View {
                 return
             }
 
-            if coordinator.hasConfiguredAPIKey {
-                conversation = [AIChatMessage(role: "user", content: trimmed)]
-                inputText = ""
-                runAIPlanning(previewText: trimmed)
-            } else {
-                coordinator.captureTaskImmediately(rawText: trimmed)
-                resetCaptureState(clearSaved: true)
-                onClose()
-            }
+            // Enter = save locally instantly; AI structuring runs in background (undoable).
+            // Never block on clarification questions.
+            coordinator.captureTaskImmediately(rawText: trimmed)
+            resetCaptureState(clearSaved: true)
+            onClose()
 
         case .analyzing:
             return

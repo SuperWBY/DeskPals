@@ -108,7 +108,10 @@ final class QuickCapturePanelController {
 
     func hide() {
         removeClickMonitor()
-        guard let panel, panel.isVisible else { return }
+        guard let panel, panel.isVisible else {
+            coordinator?.restoreFocusAfterQuickCapture()
+            return
+        }
         visibilityToken += 1
         let token = visibilityToken
         NSAnimationContext.runAnimationGroup { ctx in
@@ -120,6 +123,7 @@ final class QuickCapturePanelController {
                 guard let self, self.visibilityToken == token else { return }
                 self.panel?.orderOut(nil)
                 self.panel?.alphaValue = 1.0
+                self.coordinator?.restoreFocusAfterQuickCapture()
             }
         }
     }

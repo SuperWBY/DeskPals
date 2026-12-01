@@ -9,6 +9,7 @@ struct TodayPopoverView: View {
 
     @State private var showWeeklySection: Bool = false
     @State private var greetingLine: String = "我在这儿陪你。"
+    @State private var showUndoComplete: Bool = false
 
     private var palette: ThemePalette {
         ThemePalette.resolve(coordinator.settings.themeMode)
@@ -100,6 +101,29 @@ struct TodayPopoverView: View {
                 .tint(palette.success.opacity(0.85))
                 .scaleEffect(x: 1, y: 0.7, anchor: .center)
                 .opacity(0.55)
+
+            if coordinator.lastUndoCompleteAvailable || showUndoComplete {
+                HStack {
+                    Text("刚才点完成了？")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(palette.secondaryText)
+                    Spacer()
+                    ApplePillButton(
+                        title: "我点错了",
+                        textColor: palette.accent,
+                        fill: palette.accent.opacity(0.14),
+                        hoverFill: palette.accent.opacity(0.24),
+                        horizontalPadding: 10,
+                        verticalPadding: 6,
+                        fontSize: 11,
+                        minHeight: 28
+                    ) {
+                        coordinator.undoLastCompletedTask()
+                        showUndoComplete = false
+                    }
+                }
+                .padding(.horizontal, 4)
+            }
 
             if coordinator.captureSession.hasUnfinishedContent {
                 HStack(spacing: 8) {
@@ -296,6 +320,7 @@ struct TodayPopoverView: View {
                 helpText: "完成"
             ) {
                 coordinator.completeTask(task, source: "card")
+                showUndoComplete = true
             }
 
             VStack(alignment: .leading, spacing: 2) {

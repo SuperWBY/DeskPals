@@ -271,5 +271,20 @@ final class DeskPalsCoreTests: XCTestCase {
         XCTAssertEqual(DoubleClickAction.petHead.settingsHint.contains("单击"), true)
         XCTAssertEqual(DoubleClickAction.petHead.settingsHint.contains("双击"), true)
     }
+
+    func testUncompleteTaskClearsDoneStateAndLogs() throws {
+        let dbURL = tempDBURL()
+        defer { try? FileManager.default.removeItem(at: dbURL.deletingLastPathComponent()) }
+        let store = try SQLiteStore(databaseURL: dbURL)
+        let task = TaskItem(title: "误点", bucket: .today)
+        try store.upsertTask(task)
+        try store.markTaskCompleted(task, source: "bubble")
+        XCTAssertEqual(try store.fetchAllTasks().first?.status, .done)
+        try store.uncompleteTask(task)
+        let restored = try store.fetchAllTasks().first
+        XCTAssertEqual(restored?.status, .todo)
+        XCTAssertNil(restored?.completedAt)
+        XCTAssertEqual(try store.fetchCompletionLogs().count, 0)
+    }
 }
 #endif

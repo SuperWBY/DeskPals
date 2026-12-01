@@ -27,6 +27,8 @@ final class AppCoordinator: ObservableObject {
     @Published var isSyncingFeishu: Bool = false
     @Published var feishuStatusText: String = "未同步"
     @Published var feishuLastSyncedAt: Date?
+    @Published var isPetHidden: Bool = false
+    @Published var lastUndoCompleteAvailable: Bool = false
 
     let store: SQLiteStore
     private let packLoader = PetPackLoader()
@@ -59,6 +61,16 @@ final class AppCoordinator: ObservableObject {
     private var isFullscreenWindowActive = false
     private var appJustSwitchedFlag = false
     private var recentSpeechLines: [String] = []
+    private var lastCompletedTaskSnapshot: TaskItem?
+    private var lastEnrichmentUndo: (taskId: UUID, before: TaskItem)?
+    private var previousActiveAppForCapture: NSRunningApplication?
+    private var undoActionKind: UndoBubbleKind = .none
+
+    private enum UndoBubbleKind {
+        case none
+        case complete
+        case enrichment
+    }
 
     var currentPet: LoadedPetPack? {
         petPacks.first(where: { $0.id == settings.selectedPetId }) ?? petPacks.first
@@ -270,6 +282,8 @@ final class AppCoordinator: ObservableObject {
             }
             self.stateMachine.setContext(appCategory: self.currentAppCategory, anchor: snapped.mode)
             self.refreshPetSprite()
+            // 钉住后噜噜说一声，菜单可恢复跟随
+            self.speakMoment(.pinned, autoDismiss: 4.0)
         }
 
         locomotion.onMoveStep = { [weak self] pt in
@@ -301,6 +315,17 @@ final class AppCoordinator: ObservableObject {
         }
         bubblePanel.onResumeDraft = { [weak self] in
             self?.quickCapture.show()
+        }
+        bubblePanel.onUndo = { [weak self] in
+            guard let self else { return }
+            switch self.undoActionKind {
+            case .complete:
+                self.undoLastCompletedTask()
+            case .enrichment:
+                self.undoLastEnrichment()
+            case .none:
+                break
+            }
         }
         bubblePanel.onDismiss = { [weak self] in
             self?.stateMachine.setUrgentReminding(false)
@@ -434,12 +459,29 @@ final class AppCoordinator: ObservableObject {
 
     func openQuickCapture() {
         todayPopover.hide()
+        previousActiveAppForCapture = NSWorkspace.shared.frontmostApplication
         quickCapture.show()
     }
 
     func toggleQuickCapture() {
         todayPopover.hide()
-        quickCapture.toggle()
+        if quickCapture.isVisible {
+            quickCapture.hide()
+        } else {
+            previousActiveAppForCapture = NSWorkspace.shared.frontmostApplication
+            quickCapture.show()
+        }
+    }
+
+    func restoreFocusAfterQuickCapture() {
+        let previous = previousActiveAppForCapture
+        previousActiveAppForCapture = nil
+        // Yield a beat so the panel can resign key, then return focus to the prior app.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            if let previous, previous.bundleIdentifier != Bundle.main.bundleIdentifier {
+                previous.activate()
+            }
+        }
     }
 
     func planTasksWithAI(conversation: [AIChatMessage], sessionId: String) async -> AITaskPlanResult {
@@ -522,10 +564,12 @@ final class AppCoordinator: ObservableObject {
         refreshPetSprite()
         showQuickPetBubble(localParsed.petAck)
 
-        // Async OpenCode Go enrichment when API Key is configured
+        // AI structuring runs in background; can be undone. Never blocks Enter.
         if let key = KeychainHelper.loadAPIKey(), !key.isEmpty, createdIds.count == 1, let targetId = createdIds.first {
             let persona = currentPersona
             let currentSettings = settings
+            // Snapshot after local persist so undo restores the instant local version.
+            let beforeSnapshot = tasks.first(where: { $0.id == targetId })
             Task {
                 let aiParsed = await aiClient.parseTaskWithAI(
                     input: rawText,
@@ -537,6 +581,9 @@ final class AppCoordinator: ObservableObject {
                     guard let firstDraft = aiParsed.drafts.first,
                           var existing = self.tasks.first(where: { $0.id == targetId }),
                           existing.status == .todo else { return }
+                    let before = beforeSnapshot ?? existing
+                    let titleChanged = firstDraft.title != existing.title
+                    let timeChanged = firstDraft.dueAt != existing.dueAt || firstDraft.scheduledStart != existing.scheduledStart
                     existing.title = firstDraft.title
                     if let note = firstDraft.note, !note.isEmpty {
                         existing.notes = note
@@ -552,12 +599,26 @@ final class AppCoordinator: ObservableObject {
                     }
                     try? self.store.upsertTask(existing)
                     self.reloadTasksAndLogs()
+                    if titleChanged || timeChanged {
+                        self.lastEnrichmentUndo = (targetId, before)
+                        self.undoActionKind = .enrichment
+                        self.bubblePanel.showBubble(
+                            message: "我帮你轻轻理了一下，不合适可以撤销～",
+                            task: existing,
+                            mode: .undoEnrichment,
+                            nearPetFrame: self.petPanel.panel.frame,
+                            theme: self.settings.themeMode,
+                            autoDismissSeconds: 10.0
+                        )
+                    }
                 }
             }
         }
     }
 
     func completeTask(_ task: TaskItem, source: String) {
+        lastCompletedTaskSnapshot = task
+        lastUndoCompleteAvailable = true
         try? store.markTaskCompleted(task, source: source)
         reloadTasksAndLogs()
         stateMachine.setUrgentReminding(false)
@@ -573,7 +634,7 @@ final class AppCoordinator: ObservableObject {
             }
         }
 
-        // Encouragement after completing tasks (AI with fallback); never blocks UI.
+        // Encouragement + 「我点错了」 undo affordance
         let remainingToday = tasks.filter { ($0.status == .todo || $0.status == .inProgress) && $0.bucket == .today }.count
         var ctx = currentSpeechContext()
         ctx.completedTitle = task.title
@@ -584,8 +645,17 @@ final class AppCoordinator: ObservableObject {
             context: ctx,
             recentLines: recentSpeechLines
         )
-        showQuickPetBubble(fallback)
         rememberSpeechLine(fallback)
+        undoActionKind = .complete
+        bubblePanel.showBubble(
+            message: fallback,
+            task: task,
+            mode: .undoComplete,
+            nearPetFrame: petPanel.panel.frame,
+            theme: settings.themeMode,
+            autoDismissSeconds: 9.0
+        )
+
         if hasConfiguredAPIKey {
             let persona = currentPersona
             let settingsSnap = settings
@@ -606,11 +676,56 @@ final class AppCoordinator: ObservableObject {
                 await MainActor.run {
                     if line != fallback {
                         self.rememberSpeechLine(line)
-                        self.showQuickPetBubble(line)
+                        self.undoActionKind = .complete
+                        self.bubblePanel.showBubble(
+                            message: line,
+                            task: task,
+                            mode: .undoComplete,
+                            nearPetFrame: self.petPanel.panel.frame,
+                            theme: self.settings.themeMode,
+                            autoDismissSeconds: 9.0
+                        )
                     }
                 }
             }
         }
+    }
+
+    func undoLastCompletedTask() {
+        guard let snapshot = lastCompletedTaskSnapshot else { return }
+        try? store.uncompleteTask(snapshot)
+        lastCompletedTaskSnapshot = nil
+        lastUndoCompleteAvailable = false
+        undoActionKind = .none
+        reloadTasksAndLogs()
+        showQuickPetBubble("没关系，我帮你改回来啦。")
+    }
+
+    func undoLastEnrichment() {
+        guard let undo = lastEnrichmentUndo else { return }
+        try? store.upsertTask(undo.before)
+        lastEnrichmentUndo = nil
+        undoActionKind = .none
+        reloadTasksAndLogs()
+        showQuickPetBubble("好，还是按你原来记的来～")
+    }
+
+    func setPetHidden(_ hidden: Bool) {
+        isPetHidden = hidden
+        if hidden {
+            todayPopover.hide()
+            bubblePanel.hide()
+            locomotion.cancel()
+            petPanel.hide()
+        } else {
+            petPanel.show()
+            refreshPetVisualsAndPosition(animated: false)
+            showQuickPetBubble("我回来啦～")
+        }
+    }
+
+    func togglePetHidden() {
+        setPetHidden(!isPetHidden)
     }
 
     func openFeishuLink(for task: TaskItem) {
@@ -883,6 +998,9 @@ final class AppCoordinator: ObservableObject {
 
         let todayOpenCount = tasks.filter { ($0.status == .todo || $0.status == .inProgress) && $0.bucket == .today }.count
         stateMachine.setOverloaded(todayOpenCount >= 8)
+
+        // Temporarily hidden pet: keep state ticking but don't surface bubbles.
+        guard !isPetHidden else { return }
 
         let env = NudgeEnvironment(
             isDND: isDND,
@@ -1158,9 +1276,9 @@ final class AppCoordinator: ObservableObject {
         let nextPinned = !settings.isPinned
         updateSettings { $0.isPinned = nextPinned }
         if nextPinned {
-            showQuickPetBubble("已钉在当前位置，我乖乖待在这里不乱跑～")
+            speakMoment(.pinned, autoDismiss: 4.0)
         } else {
-            showQuickPetBubble("切换为智能伴随！我会跟着你的活跃窗口走啦。")
+            showQuickPetBubble("好，我继续跟着你走啦。")
             refreshPetVisualsAndPosition(animated: true)
         }
     }
@@ -1386,14 +1504,19 @@ final class AppCoordinator: ObservableObject {
         menu.addItem(withTitle: "打开完整工作台 & 宠物库", action: #selector(menuMainWindow), keyEquivalent: "").target = self
         menu.addItem(.separator())
 
-        let pinTitle = settings.isPinned ? "切换为智能伴随" : "钉住当前位置"
-        menu.addItem(withTitle: pinTitle, action: #selector(menuTogglePin), keyEquivalent: "").target = self
+        if settings.isPinned {
+            menu.addItem(withTitle: "继续跟着我走", action: #selector(menuResumeFollow), keyEquivalent: "").target = self
+        } else {
+            menu.addItem(withTitle: "钉住当前位置", action: #selector(menuTogglePin), keyEquivalent: "").target = self
+        }
 
         let roamTitle = settings.autonomousRoamingEnabled ? "暂停自由跑跳漫步" : "开启自由跑跳漫步"
         menu.addItem(withTitle: roamTitle, action: #selector(menuToggleRoam), keyEquivalent: "").target = self
 
         let isDND = settings.dndUntil.map { $0 > Date() } ?? false
         menu.addItem(withTitle: isDND ? "关闭勿扰模式" : "开启 1 小时勿扰", action: #selector(menuToggleDND), keyEquivalent: "").target = self
+
+        menu.addItem(withTitle: isPetHidden ? "显示噜噜" : "暂时隐藏噜噜", action: #selector(menuToggleHidePet), keyEquivalent: "").target = self
 
         let sizeMenu = NSMenu()
         sizeMenu.addItem(withTitle: "小 (S)", action: #selector(menuSizeSmall), keyEquivalent: "").target = self
@@ -1412,6 +1535,10 @@ final class AppCoordinator: ObservableObject {
     @objc private func menuTodayCard() { todayPopover.toggle(nearPetFrame: petPanel.panel.frame) }
     @objc private func menuMainWindow() { openMainWindow(tab: .petLibrary) }
     @objc private func menuTogglePin() { togglePinnedMode() }
+    @objc private func menuResumeFollow() {
+        if settings.isPinned { togglePinnedMode() }
+    }
+    @objc private func menuToggleHidePet() { togglePetHidden() }
     @objc private func menuToggleRoam() {
         updateSettings { $0.autonomousRoamingEnabled.toggle() }
         if !settings.autonomousRoamingEnabled { locomotion.cancel() }

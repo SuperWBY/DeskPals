@@ -6,6 +6,8 @@ enum BubbleMode {
     case casual
     case taskReminder
     case unfinishedDraft
+    case undoComplete
+    case undoEnrichment
 }
 
 private final class BubbleAnimationState: ObservableObject {
@@ -23,6 +25,7 @@ private struct BubbleContentView: View {
     let onSnooze15: () -> Void
     let onComplete: () -> Void
     let onResumeDraft: () -> Void
+    let onUndo: () -> Void
     let onDismiss: () -> Void
     let onHoverChanged: (Bool) -> Void
 
@@ -40,7 +43,7 @@ private struct BubbleContentView: View {
                     tint: palette.secondaryText,
                     hoverFill: palette.selectedFill,
                     iconSize: 10,
-                    buttonSize: 24,
+                    buttonSize: 28,
                     helpText: "收起",
                     action: onDismiss
                 )
@@ -53,6 +56,7 @@ private struct BubbleContentView: View {
                         textColor: .white,
                         fill: palette.accent,
                         hoverFill: palette.accent.opacity(0.86),
+                        minHeight: 28,
                         action: onStartNow
                     )
                     ApplePillButton(
@@ -60,6 +64,7 @@ private struct BubbleContentView: View {
                         textColor: palette.success,
                         fill: palette.success.opacity(0.14),
                         hoverFill: palette.success.opacity(0.24),
+                        minHeight: 28,
                         action: onComplete
                     )
                     ApplePillButton(
@@ -67,6 +72,7 @@ private struct BubbleContentView: View {
                         textColor: palette.secondaryText,
                         fill: palette.selectedFill,
                         hoverFill: palette.hoverFill,
+                        minHeight: 28,
                         action: onSnooze15
                     )
                 }
@@ -77,6 +83,7 @@ private struct BubbleContentView: View {
                         textColor: .white,
                         fill: palette.accent,
                         hoverFill: palette.accent.opacity(0.86),
+                        minHeight: 28,
                         action: onResumeDraft
                     )
                     ApplePillButton(
@@ -84,6 +91,26 @@ private struct BubbleContentView: View {
                         textColor: palette.secondaryText,
                         fill: palette.selectedFill,
                         hoverFill: palette.hoverFill,
+                        minHeight: 28,
+                        action: onDismiss
+                    )
+                }
+            } else if mode == .undoComplete || mode == .undoEnrichment {
+                HStack(spacing: 6) {
+                    ApplePillButton(
+                        title: mode == .undoComplete ? "我点错了" : "撤销整理",
+                        textColor: palette.accent,
+                        fill: palette.accent.opacity(0.14),
+                        hoverFill: palette.accent.opacity(0.24),
+                        minHeight: 28,
+                        action: onUndo
+                    )
+                    ApplePillButton(
+                        title: "就这样",
+                        textColor: palette.secondaryText,
+                        fill: palette.selectedFill,
+                        hoverFill: palette.hoverFill,
+                        minHeight: 28,
                         action: onDismiss
                     )
                 }
@@ -128,6 +155,7 @@ final class BubblePanelController {
     var onSnooze15: ((TaskItem) -> Void)?
     var onComplete: ((TaskItem) -> Void)?
     var onResumeDraft: (() -> Void)?
+    var onUndo: (() -> Void)?
     var onDismiss: (() -> Void)?
 
     init() {
@@ -189,6 +217,10 @@ final class BubblePanelController {
             },
             onResumeDraft: { [weak self] in
                 self?.onResumeDraft?()
+                self?.hide(animated: true)
+            },
+            onUndo: { [weak self] in
+                self?.onUndo?()
                 self?.hide(animated: true)
             },
             onDismiss: { [weak self] in
