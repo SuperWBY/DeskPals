@@ -405,6 +405,10 @@ final class AppCoordinator: ObservableObject {
                 await self?.syncFeishuNow(silent: true)
             }
         }
+
+        // Check reminders immediately on launch — do not wait for the first 15s tick.
+        evaluateRemindersAndOverload()
+        requestNotificationAuthorizationIfNeeded()
     }
 
     // MARK: - Task Actions & AI Flows
@@ -569,11 +573,43 @@ final class AppCoordinator: ObservableObject {
             }
         }
 
+        // Encouragement after completing tasks (AI with fallback); never blocks UI.
         let remainingToday = tasks.filter { ($0.status == .todo || $0.status == .inProgress) && $0.bucket == .today }.count
-        if remainingToday == 0 {
-            showQuickPetBubble("太棒了！今日安排全部清零，好好歇会儿～")
-        } else {
-            showQuickPetBubble("搞定「\(task.title)」！还剩 \(remainingToday) 件～")
+        var ctx = currentSpeechContext()
+        ctx.completedTitle = task.title
+        ctx.openTodayCount = remainingToday
+        let fallback = PetSpeechLibrary.line(
+            for: .taskComplete,
+            persona: currentPersona.presetType,
+            context: ctx,
+            recentLines: recentSpeechLines
+        )
+        showQuickPetBubble(fallback)
+        rememberSpeechLine(fallback)
+        if hasConfiguredAPIKey {
+            let persona = currentPersona
+            let settingsSnap = settings
+            let key = KeychainHelper.loadAPIKey()
+            let recent = recentSpeechLines
+            Task {
+                let line = await self.aiClient.generateCompanionLine(
+                    moment: .taskComplete,
+                    persona: persona,
+                    settings: settingsSnap,
+                    apiKey: key,
+                    openTodayCount: remainingToday,
+                    doneTodayCount: ctx.doneTodayCount,
+                    nextTaskTitle: ctx.nextTaskTitle,
+                    completedTitle: task.title,
+                    recentLines: recent
+                )
+                await MainActor.run {
+                    if line != fallback {
+                        self.rememberSpeechLine(line)
+                        self.showQuickPetBubble(line)
+                    }
+                }
+            }
         }
     }
 
@@ -866,24 +902,9 @@ final class AppCoordinator: ObservableObject {
             now: now
         )
 
+        // Multiple due reminders stay in engine queue; we deliver one per poll after bubble shows.
         if let first = result.toDeliver.first {
-            if first.isUrgent {
-                stateMachine.setUrgentReminding(true)
-            } else {
-                stateMachine.setGentleReminding(true)
-            }
-            refreshPetSprite()
-            bubblePanel.showBubble(
-                message: first.event.message,
-                task: first.task,
-                mode: first.task != nil ? .taskReminder : .casual,
-                nearPetFrame: petPanel.panel.frame,
-                theme: settings.themeMode,
-                autoDismissSeconds: first.isUrgent ? 14.0 : 9.0
-            )
-            if first.isUrgent {
-                sendSystemNotificationFallback(title: currentPet?.manifest.name ?? "DeskPals", body: first.event.message)
-            }
+            deliverReminderPayload(first)
         } else if captureSession.hasUnfinishedContent,
                   captureSession.remindedUnfinishedAt == nil,
                   !quickCapture.isVisible,
@@ -908,13 +929,93 @@ final class AppCoordinator: ObservableObject {
         }
     }
 
+    private func deliverReminderPayload(_ payload: PendingBubblePayload) {
+        if payload.isUrgent {
+            stateMachine.setUrgentReminding(true)
+        } else {
+            stateMachine.setGentleReminding(true)
+        }
+        refreshPetSprite()
+
+        let fallbackMessage = payload.event.message
+        // Mark delivered only after the bubble is shown (not when merely queued/suppressed).
+        bubblePanel.showBubble(
+            message: fallbackMessage,
+            task: payload.task,
+            mode: payload.task != nil ? .taskReminder : .casual,
+            nearPetFrame: petPanel.panel.frame,
+            theme: settings.themeMode,
+            autoDismissSeconds: payload.isUrgent ? 14.0 : 9.0
+        )
+        reminderEngine.markDelivered(deliveryKey: payload.deliveryKey)
+        rememberSpeechLine(fallbackMessage)
+
+        if payload.isUrgent {
+            sendSystemNotificationFallback(title: currentPet?.manifest.name ?? "噜噜", body: fallbackMessage)
+        }
+
+        // Optionally polish the line with AI without blocking; refresh bubble if better.
+        guard hasConfiguredAPIKey, let task = payload.task else { return }
+        let persona = currentPersona
+        let settingsSnap = settings
+        let key = KeychainHelper.loadAPIKey()
+        let minutesLeft: Int? = {
+            guard let target = task.effectiveTargetDate else { return nil }
+            return max(0, Int(ceil(target.timeIntervalSinceNow / 60)))
+        }()
+        Task {
+            let polished = await self.aiClient.generateReminderCopy(
+                for: task,
+                minutesLeft: minutesLeft,
+                appContext: self.currentAppCategory,
+                persona: persona,
+                settings: settingsSnap,
+                apiKey: key
+            )
+            await MainActor.run {
+                if polished != fallbackMessage, !polished.isEmpty {
+                    self.rememberSpeechLine(polished)
+                    self.bubblePanel.showBubble(
+                        message: polished,
+                        task: task,
+                        mode: .taskReminder,
+                        nearPetFrame: self.petPanel.panel.frame,
+                        theme: self.settings.themeMode,
+                        autoDismissSeconds: payload.isUrgent ? 14.0 : 9.0
+                    )
+                }
+            }
+        }
+    }
+
+    private var didRequestNotificationAuth = false
+
+    private func requestNotificationAuthorizationIfNeeded() {
+        guard !didRequestNotificationAuth else { return }
+        didRequestNotificationAuth = true
+        // Ask at a calm launch moment; if denied we stay bubble-only.
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            switch settings.authorizationStatus {
+            case .notDetermined:
+                UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+            default:
+                break
+            }
+        }
+    }
+
     private func sendSystemNotificationFallback(title: String, body: String) {
-        let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = body
-        content.sound = .default
-        let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(req)
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else {
+                return // Denied → bubbles only
+            }
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            content.sound = .default
+            let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+            UNUserNotificationCenter.current().add(req)
+        }
     }
 
     // MARK: - Slash Commands, Pet Library & Settings

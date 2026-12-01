@@ -41,7 +41,8 @@ struct DeskPalsSelfTest {
             ("testFeishuAgendaAndTasksJSONParsing", testFeishuAgendaAndTasksJSONParsing),
             ("testReminderEngineLivingPetCopyAndGentleToggle", testReminderEngineLivingPetCopyAndGentleToggle),
             ("testFeishuEndedMeetingAutoCompletes", testFeishuEndedMeetingAutoCompletes),
-            ("testClickDebouncerAndPetSpeechLibrary", testClickDebouncerAndPetSpeechLibrary)
+            ("testClickDebouncerAndPetSpeechLibrary", testClickDebouncerAndPetSpeechLibrary),
+            ("testReminderQueueDeliveryAndCatchUp", testReminderQueueDeliveryAndCatchUp)
         ]
 
         var passed = 0
@@ -194,7 +195,8 @@ struct DeskPalsSelfTest {
         try assertEqual(gate.evaluate(event: gentleEvent, env: NudgeEnvironment(secondsSinceLastInput: 0.8), now: now), .deferForPause, "typing")
         try assertEqual(gate.evaluate(event: gentleEvent, env: NudgeEnvironment(secondsSinceLastInput: 4.0), now: now), .showBubble, "paused")
         try assertEqual(gate.evaluate(event: gentleEvent, env: NudgeEnvironment(secondsSinceLastInput: 0.5, appJustSwitched: true), now: now), .showBubble, "switched")
-        try assertEqual(gate.evaluate(event: gentleEvent, env: NudgeEnvironment(isFullscreenVideoOrPresentation: true), now: now), .silentBadgeOnly, "fullscreen")
+        try assertEqual(gate.evaluate(event: gentleEvent, env: NudgeEnvironment(isFullscreenVideoOrPresentation: true), now: now), .deferForPause, "fullscreen defers")
+        try assertEqual(gate.evaluate(event: gentleEvent, env: NudgeEnvironment(isInMeeting: true), now: now), .deferForPause, "meeting defers")
         try assertEqual(gate.evaluate(event: gentleEvent, env: NudgeEnvironment(secondsSinceLastInput: 0.5), now: now.addingTimeInterval(601)), .silentMotionDowngrade, "timeout")
         try assertEqual(gate.evaluate(event: hardEvent, env: NudgeEnvironment(secondsSinceLastInput: 0.2), now: now), .showBubble, "hard deadline")
     }
@@ -634,5 +636,56 @@ struct DeskPalsSelfTest {
         try assertTrue(!line.isEmpty, "greeting non-empty")
         try assertTrue(line.count <= 40, "greeting short")
         try assertTrue(DoubleClickAction.petHead.settingsHint.contains("单击"), "settings hint mentions single click")
+    }
+
+    static func testReminderQueueDeliveryAndCatchUp() throws {
+        let cal = Calendar(identifier: .gregorian)
+        let due = cal.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 10, minute: 0))!
+        let now = due.addingTimeInterval(20)
+        let a = TaskItem(title: "A", bucket: .today, dueAt: due)
+        let b = TaskItem(title: "B", bucket: .today, dueAt: due.addingTimeInterval(-30))
+        var settings = AppSettings()
+        settings.gentleCheckInsEnabled = false
+        settings.companionChatterFrequency = .quiet
+        let engine = ReminderEngine()
+
+        let first = engine.poll(
+            tasks: [a, b],
+            settings: settings,
+            persona: PersonaConfig.defaults[0],
+            env: NudgeEnvironment(secondsSinceLastInput: 8),
+            now: now,
+            calendar: cal
+        )
+        try assertEqual(first.toDeliver.count, 1, "one delivery per poll")
+        try assertTrue(engine.queuedCount >= 1, "remainder queued")
+        let key = first.toDeliver[0].deliveryKey
+        engine.markDelivered(deliveryKey: key, at: now)
+        try assertTrue(engine.isDelivered(key), "marked only after deliver")
+
+        let late = cal.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 11, minute: 5))!
+        settings.gentleCheckInsEnabled = true
+        settings.companionChatterFrequency = .occasional
+        let engine2 = ReminderEngine()
+        let suppressed = engine2.poll(
+            tasks: [],
+            settings: settings,
+            persona: PersonaConfig.defaults[0],
+            env: NudgeEnvironment(isFullscreenVideoOrPresentation: true, secondsSinceLastInput: 10),
+            now: late,
+            calendar: cal
+        )
+        try assertTrue(suppressed.toDeliver.isEmpty, "no bubble while fullscreen")
+        try assertTrue(engine2.queuedCount > 0, "catch-up stays queued")
+        let free = engine2.poll(
+            tasks: [],
+            settings: settings,
+            persona: PersonaConfig.defaults[0],
+            env: NudgeEnvironment(secondsSinceLastInput: 10),
+            now: late.addingTimeInterval(2),
+            calendar: cal
+        )
+        try assertEqual(free.toDeliver.count, 1, "speaks when free")
+        try assertEqual(AppSettings().companionChatterFrequency, .occasional, "default occasional")
     }
 }

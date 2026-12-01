@@ -409,6 +409,30 @@ public enum DoubleClickAction: String, Codable, CaseIterable, Sendable {
     }
 }
 
+/// How often 噜噜 initiates idle chatter / gentle check-ins.
+public enum CompanionChatterFrequency: String, Codable, CaseIterable, Sendable {
+    case quiet
+    case occasional
+    case chatty
+
+    public var displayName: String {
+        switch self {
+        case .quiet: return "安静"
+        case .occasional: return "偶尔"
+        case .chatty: return "多陪陪"
+        }
+    }
+
+    /// Minimum gap between organic companion lines (idle / undated / catch-up).
+    public var minGapBetweenChatterSeconds: TimeInterval {
+        switch self {
+        case .quiet: return .infinity
+        case .occasional: return 25 * 60
+        case .chatty: return 12 * 60
+        }
+    }
+}
+
 public enum OpenCodeAPIStyle: String, Codable, CaseIterable, Sendable {
     case openAICompatible
     case anthropicCompatible
@@ -502,6 +526,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var gaze16DirectionEnabled: Bool
     public var openCodeReasoningEffort: AIReasoningEffort
     public var gentleCheckInsEnabled: Bool
+    public var companionChatterFrequency: CompanionChatterFrequency
     public var feishuSyncEnabled: Bool
 
     public init(
@@ -533,6 +558,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         gaze16DirectionEnabled: Bool = true,
         openCodeReasoningEffort: AIReasoningEffort = .low,
         gentleCheckInsEnabled: Bool = true,
+        companionChatterFrequency: CompanionChatterFrequency = .occasional,
         feishuSyncEnabled: Bool = true
     ) {
         self.selectedPetId = selectedPetId
@@ -563,6 +589,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.gaze16DirectionEnabled = gaze16DirectionEnabled
         self.openCodeReasoningEffort = openCodeReasoningEffort
         self.gentleCheckInsEnabled = gentleCheckInsEnabled
+        self.companionChatterFrequency = companionChatterFrequency
         self.feishuSyncEnabled = feishuSyncEnabled
     }
 
@@ -597,6 +624,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.gaze16DirectionEnabled = try c.decodeIfPresent(Bool.self, forKey: .gaze16DirectionEnabled) ?? d.gaze16DirectionEnabled
         self.openCodeReasoningEffort = try c.decodeIfPresent(AIReasoningEffort.self, forKey: .openCodeReasoningEffort) ?? d.openCodeReasoningEffort
         self.gentleCheckInsEnabled = try c.decodeIfPresent(Bool.self, forKey: .gentleCheckInsEnabled) ?? d.gentleCheckInsEnabled
+        self.companionChatterFrequency = try c.decodeIfPresent(CompanionChatterFrequency.self, forKey: .companionChatterFrequency) ?? d.companionChatterFrequency
         self.feishuSyncEnabled = try c.decodeIfPresent(Bool.self, forKey: .feishuSyncEnabled) ?? d.feishuSyncEnabled
     }
 }

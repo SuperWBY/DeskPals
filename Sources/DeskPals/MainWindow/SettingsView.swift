@@ -379,7 +379,21 @@ struct SettingsView: View {
                             set: { v in coordinator.updateSettings { $0.gentleCheckInsEnabled = v } }
                         ))
 
-                        Text("全屏看视频、开会或专注打字时宠物会自动保持安静。")
+                        HStack {
+                            Text("陪伴频率")
+                                .frame(width: 88, alignment: .leading)
+                            Picker("", selection: Binding(
+                                get: { coordinator.settings.companionChatterFrequency },
+                                set: { v in coordinator.updateSettings { $0.companionChatterFrequency = v } }
+                            )) {
+                                ForEach(CompanionChatterFrequency.allCases, id: \.self) { freq in
+                                    Text(freq.displayName).tag(freq)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                        }
+
+                        Text("全屏看视频、开会或勿扰时噜噜会先憋着，等你空下来再轻声说；默认「偶尔」。")
                             .font(.system(size: 11.5))
                             .foregroundColor(palette.secondaryText)
 

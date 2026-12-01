@@ -157,6 +157,7 @@ public enum OpenCodeError: Error, LocalizedError {
 /// with mandatory session header routing, fast timeout, and graceful local fallback.
 public final class OpenCodeGoClient: @unchecked Sendable {
     public static let clientUserAgent = "DeskPals/1.0"
+    public let speechCache = PetSpeechCache()
 
     private let session: URLSession
     private let defaultSessionId: String
@@ -546,6 +547,20 @@ public final class OpenCodeGoClient: @unchecked Sendable {
             return fallback
         }
 
+        let cacheKey = PetSpeechCache.cacheKey(
+            moment: moment,
+            personaId: persona.id,
+            openToday: openTodayCount,
+            nextTitle: nextTaskTitle
+        )
+        if let cached = speechCache.cachedLine(for: cacheKey, now: now) {
+            return cached
+        }
+        if speechCache.shouldThrottle(now: now) {
+            return fallback
+        }
+        speechCache.markAttempt(now: now)
+
         let momentHint: String
         switch moment {
         case .pokeInteract: momentHint = "用户轻轻点了你一下，请用第一人称回应互动"
@@ -603,6 +618,9 @@ public final class OpenCodeGoClient: @unchecked Sendable {
                 let first = try await group.next()!
                 group.cancelAll()
                 return first
+            }
+            if line != fallback {
+                speechCache.store(line, for: cacheKey, now: now)
             }
             return line
         } catch {
