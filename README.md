@@ -76,7 +76,9 @@ open build/DeskPals.app
 ```bash
 ./scripts/build-app.sh
 ```
-首次若需创建本地证书，脚本会自动 `openssl` 生成并 `security import`；若导入时系统要你输入登录钥匙串密码，输入一次即可。之后重建应保持同一签名身份，钥匙串不再每轮追问。
+首次若需创建本地证书，脚本会优先用 **`/usr/bin/openssl`（LibreSSL）** 导出 macOS 可导入的 PKCS12（非空临时密码）；若 PATH 上是 Homebrew OpenSSL 3+/4，会自动加 `-legacy`（或 SHA1/3DES PBE）以免 `security import` 报 `MAC verification failed`。导入登录钥匙串时系统可能要你输入一次钥匙串密码。之后重建应保持同一签名身份。
+
+说明：本地自签证书在「钥匙串访问」里可能显示未信任，`security find-identity -v` 也可能列不出它；这是正常的。脚本用 **不带 `-v`** 的 `find-identity -p codesigning` 检测，`codesign` 仍可正常签名（Authority=`DeskPals Local Signing`）。
 
 **指定自己的 Apple 证书：**
 ```bash
