@@ -64,6 +64,32 @@ open build/DeskPals.app
 ```
 启动后，宠物会出现在屏幕右上/活跃窗口顶栏，顶部菜单栏也会出现 🐾 图标。
 
+### 稳定代码签名（避免每次重建都弹钥匙串密码）
+
+`scripts/build-app.sh` **不再使用 ad-hoc 签名**（`codesign -s -` 每次身份都变，钥匙串 ACL 对不上就会反复弹窗）。签名优先级：
+
+1. 环境变量 `DESKPALS_CODESIGN_IDENTITY`（若已设置）
+2. 本机已有的 `Apple Development` / `Developer ID Application` / `Apple Distribution` 证书
+3. 自动创建并复用本地自签证书 **`DeskPals Local Signing`**（写入登录钥匙串，供后续构建复用）
+
+**一键构建（推荐）：**
+```bash
+./scripts/build-app.sh
+```
+首次若需创建本地证书，脚本会优先用 **`/usr/bin/openssl`（LibreSSL）** 导出 macOS 可导入的 PKCS12（非空临时密码）；若 PATH 上是 Homebrew OpenSSL 3+/4，会自动加 `-legacy`（或 SHA1/3DES PBE）以免 `security import` 报 `MAC verification failed`。导入登录钥匙串时系统可能要你输入一次钥匙串密码。之后重建应保持同一签名身份。
+
+说明：本地自签证书在「钥匙串访问」里可能显示未信任，`security find-identity -v` 也可能列不出它；这是正常的。脚本用 **不带 `-v`** 的 `find-identity -p codesigning` 检测，`codesign` 仍可正常签名（Authority=`DeskPals Local Signing`）。
+
+**指定自己的 Apple 证书：**
+```bash
+export DESKPALS_CODESIGN_IDENTITY="Apple Development: Your Name (TEAMID)"
+./scripts/build-app.sh
+```
+
+**手动创建本地签名证书（脚本失败时）：** 打开「钥匙串访问」→ 证书助理 → 创建证书，名称填 `DeskPals Local Signing`，证书类型选「代码签名」，勾选「覆盖默认到期」后创建并信任；再跑 `./scripts/build-app.sh`。
+
+Bundle ID 固定为 `com.superwby.deskpals`。API Key 启动后只会读钥匙串一次并缓存在内存；若你取消授权，当次启动不会再弹窗，设置页可点「重试读取钥匙串」。
+
 ---
 
 ## 自定义 `.petpack` 宠物包规范

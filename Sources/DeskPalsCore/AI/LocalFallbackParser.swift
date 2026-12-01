@@ -110,7 +110,8 @@ public enum LocalFallbackParser {
 
         let bucket: TaskBucket
         if let dt = targetDate {
-            bucket = calendar.isDateInToday(dt) ? .today : .scheduled
+            // Compare against the injected `now`, not the system clock (tests pass a fixed reference date).
+            bucket = calendar.isDate(dt, inSameDayAs: now) ? .today : .scheduled
         } else if recurrence != nil || text.contains("今天") || text.contains("今日") {
             bucket = .today
         } else {

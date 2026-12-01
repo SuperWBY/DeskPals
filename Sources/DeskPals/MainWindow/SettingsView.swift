@@ -13,6 +13,7 @@ struct SettingsView: View {
     @State private var showAdvancedAI: Bool = false
     @State private var showGreetingHours: Bool = false
     @State private var showSystemBackup: Bool = false
+    @State private var keychainDenied: Bool = KeychainHelper.wasAccessDeniedThisSession
 
     private var palette: ThemePalette {
         ThemePalette.resolve(coordinator.settings.themeMode)
@@ -35,11 +36,56 @@ struct SettingsView: View {
                                 fill: palette.selectedFill,
                                 hoverFill: palette.hoverFill
                             ) {
-                                _ = KeychainHelper.saveAPIKey(apiKeyInput)
-                                connectionStatus = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                    ? "已清除 API Key"
-                                    : "已安全保存到本机钥匙串"
+                                let ok = KeychainHelper.saveAPIKey(apiKeyInput)
+                                keychainDenied = KeychainHelper.wasAccessDeniedThisSession
+                                if ok {
+                                    connectionStatus = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                        ? "已清除 API Key"
+                                        : "已安全保存到本机钥匙串"
+                                } else {
+                                    connectionStatus = "保存到钥匙串失败，请再试一次"
+                                }
                             }
+                        }
+
+                        if keychainDenied {
+                            HStack(alignment: .top, spacing: 10) {
+                                Image(systemName: "key.fill")
+                                    .foregroundColor(palette.accent)
+                                    .frame(width: 28, height: 28)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("这次没读到钥匙串里的 Key（可能点了取消）。噜噜会先用本地暖心台词陪你，不会反复弹窗。")
+                                        .font(.system(size: 12))
+                                        .foregroundColor(palette.secondaryText)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    ApplePillButton(
+                                        title: "重试读取钥匙串",
+                                        textColor: .white,
+                                        fill: palette.accent,
+                                        hoverFill: palette.accent.opacity(0.86),
+                                        horizontalPadding: 10,
+                                        verticalPadding: 6,
+                                        fontSize: 11.5,
+                                        minHeight: 28
+                                    ) {
+                                        if let key = KeychainHelper.retryLoadAPIKey() {
+                                            apiKeyInput = key
+                                            keychainDenied = false
+                                            connectionStatus = "已重新读取 API Key"
+                                        } else {
+                                            keychainDenied = KeychainHelper.wasAccessDeniedThisSession
+                                            connectionStatus = keychainDenied
+                                                ? "仍未授权钥匙串访问"
+                                                : "钥匙串里还没有 API Key"
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(10)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(palette.accent.opacity(0.10))
+                            )
                         }
 
                         HStack(spacing: 10) {
@@ -255,18 +301,19 @@ struct SettingsView: View {
                             .frame(width: 220)
                         }
 
-                        HStack {
-                            Text("双击宠物")
-                                .frame(width: 88, alignment: .leading)
-                            Picker("", selection: Binding(
-                                get: { coordinator.settings.doubleClickAction },
-                                set: { v in coordinator.updateSettings { $0.doubleClickAction = v } }
-                            )) {
-                                ForEach(DoubleClickAction.allCases, id: \.self) { act in
-                                    Text(act.displayName).tag(act)
-                                }
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(alignment: .top) {
+                                Text("点击宠物")
+                                    .frame(width: 88, alignment: .leading)
+                                Text(DoubleClickAction.petHead.settingsHint)
+                                    .font(.system(size: 12))
+                                    .foregroundColor(palette.secondaryText)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
-                            .pickerStyle(.segmented)
+                            Text("快记请用上方热键；右键菜单也可打开今日卡片。")
+                                .font(.system(size: 11))
+                                .foregroundColor(palette.secondaryText.opacity(0.9))
+                                .padding(.leading, 88)
                         }
                     }
                 }
@@ -332,7 +379,21 @@ struct SettingsView: View {
                             set: { v in coordinator.updateSettings { $0.gentleCheckInsEnabled = v } }
                         ))
 
-                        Text("全屏看视频、开会或专注打字时宠物会自动保持安静。")
+                        HStack {
+                            Text("陪伴频率")
+                                .frame(width: 88, alignment: .leading)
+                            Picker("", selection: Binding(
+                                get: { coordinator.settings.companionChatterFrequency },
+                                set: { v in coordinator.updateSettings { $0.companionChatterFrequency = v } }
+                            )) {
+                                ForEach(CompanionChatterFrequency.allCases, id: \.self) { freq in
+                                    Text(freq.displayName).tag(freq)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                        }
+
+                        Text("全屏看视频、开会或勿扰时噜噜会先憋着，等你空下来再轻声说；默认「偶尔」。")
                             .font(.system(size: 11.5))
                             .foregroundColor(palette.secondaryText)
 

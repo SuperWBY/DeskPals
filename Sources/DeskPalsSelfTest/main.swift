@@ -40,16 +40,34 @@ struct DeskPalsSelfTest {
             ("testQuickCaptureDraftSessionPersistenceAndSnippet", testQuickCaptureDraftSessionPersistenceAndSnippet),
             ("testFeishuAgendaAndTasksJSONParsing", testFeishuAgendaAndTasksJSONParsing),
             ("testReminderEngineLivingPetCopyAndGentleToggle", testReminderEngineLivingPetCopyAndGentleToggle),
-            ("testFeishuEndedMeetingAutoCompletes", testFeishuEndedMeetingAutoCompletes)
+            ("testFeishuEndedMeetingAutoCompletes", testFeishuEndedMeetingAutoCompletes),
+            ("testClickDebouncerAndPetSpeechLibrary", testClickDebouncerAndPetSpeechLibrary),
+            ("testReminderQueueDeliveryAndCatchUp", testReminderQueueDeliveryAndCatchUp),
+            ("testUncompleteTaskUndo", testUncompleteTaskUndo)
         ]
 
         var passed = 0
+        var failures: [(String, String)] = []
         for (name, fn) in tests {
-            try fn()
-            passed += 1
-            print("PASS: \(name)")
+            do {
+                try fn()
+                passed += 1
+                print("PASS: \(name)")
+            } catch {
+                let detail = (error as? TestFailure)?.description ?? error.localizedDescription
+                failures.append((name, detail))
+                print("FAIL: \(name) — \(detail)")
+            }
         }
-        print("All \(passed)/\(tests.count) DeskPalsCore self-tests passed.")
+        if failures.isEmpty {
+            print("All \(passed)/\(tests.count) DeskPalsCore self-tests passed.")
+        } else {
+            print("\(passed)/\(tests.count) passed, \(failures.count) failed:")
+            for (name, detail) in failures {
+                print("  • \(name): \(detail)")
+            }
+            throw TestFailure(description: "\(failures.count) self-test(s) failed")
+        }
     }
 
     static func testSQLiteStoreCRUDAndLogsAndMemories() throws {
@@ -91,13 +109,18 @@ struct DeskPalsSelfTest {
         let d1 = urgent.drafts[0]
         try assertEqual(d1.priority, .high, "urgent priority")
         try assertTrue(d1.isHardDeadline, "urgent hard deadline")
+        // Must stay .scheduled relative to injected `base` (2026-11-30), even if the real clock is already Dec 1.
         try assertEqual(d1.bucket, .scheduled, "urgent bucket")
         if let dt = d1.scheduledStart {
             try assertEqual(cal.component(.day, from: dt), 1, "tomorrow day")
             try assertEqual(cal.component(.hour, from: dt), 15, "3pm hour")
+            try assertTrue(!cal.isDate(dt, inSameDayAs: base), "tomorrow not same day as base")
         } else {
             throw TestFailure(description: "Missing scheduledStart")
         }
+
+        let todayItem = LocalFallbackParser.parse("今天下午4点开会", now: base, calendar: cal)
+        try assertEqual(todayItem.drafts.first?.bucket, .today, "today bucket vs injected now")
 
         let weekly = LocalFallbackParser.parse("每周三晚上8点健身", now: base, calendar: cal)
         try assertEqual(weekly.drafts.first?.recurrence?.frequency, .weekly, "weekly frequency")
@@ -173,7 +196,8 @@ struct DeskPalsSelfTest {
         try assertEqual(gate.evaluate(event: gentleEvent, env: NudgeEnvironment(secondsSinceLastInput: 0.8), now: now), .deferForPause, "typing")
         try assertEqual(gate.evaluate(event: gentleEvent, env: NudgeEnvironment(secondsSinceLastInput: 4.0), now: now), .showBubble, "paused")
         try assertEqual(gate.evaluate(event: gentleEvent, env: NudgeEnvironment(secondsSinceLastInput: 0.5, appJustSwitched: true), now: now), .showBubble, "switched")
-        try assertEqual(gate.evaluate(event: gentleEvent, env: NudgeEnvironment(isFullscreenVideoOrPresentation: true), now: now), .silentBadgeOnly, "fullscreen")
+        try assertEqual(gate.evaluate(event: gentleEvent, env: NudgeEnvironment(isFullscreenVideoOrPresentation: true), now: now), .deferForPause, "fullscreen defers")
+        try assertEqual(gate.evaluate(event: gentleEvent, env: NudgeEnvironment(isInMeeting: true), now: now), .deferForPause, "meeting defers")
         try assertEqual(gate.evaluate(event: gentleEvent, env: NudgeEnvironment(secondsSinceLastInput: 0.5), now: now.addingTimeInterval(601)), .silentMotionDowngrade, "timeout")
         try assertEqual(gate.evaluate(event: hardEvent, env: NudgeEnvironment(secondsSinceLastInput: 0.2), now: now), .showBubble, "hard deadline")
     }
@@ -588,5 +612,98 @@ struct DeskPalsSelfTest {
         try assertTrue(items[0].task.completedAt != nil, "ended meeting has completedAt")
         try assertEqual(items[1].task.status, .todo, "upcoming meeting stays todo")
         try assertTrue(items[1].task.completedAt == nil, "upcoming meeting has nil completedAt")
+    }
+
+    static func testClickDebouncerAndPetSpeechLibrary() throws {
+        var clock = Date(timeIntervalSince1970: 5_000)
+        let debouncer = ClickDebouncer(interval: 0.4, now: { clock })
+        try assertEqual(debouncer.handleMouseUp(clickCount: 1), .waitForSingleConfirm, "arm single")
+        try assertTrue(debouncer.pendingSingleClick, "pending after first click")
+        try assertEqual(debouncer.handleMouseUp(clickCount: 2), .fireDoubleClick, "double cancels single")
+        try assertTrue(!debouncer.pendingSingleClick, "pending cleared on double")
+        try assertTrue(!debouncer.confirmSingleClickIfDue(at: clock.addingTimeInterval(1)), "no late single fire")
+
+        clock = Date(timeIntervalSince1970: 6_000)
+        let single = ClickDebouncer(interval: 0.5, now: { clock })
+        _ = single.handleMouseUp(clickCount: 1)
+        clock = clock.addingTimeInterval(0.5)
+        try assertTrue(single.confirmSingleClickIfDue(at: clock), "confirm after interval")
+
+        let line = PetSpeechLibrary.line(
+            for: .popoverGreeting,
+            persona: .gentle,
+            context: PetSpeechLibrary.SpeechContext(openTodayCount: 1, nextTaskTitle: "散步", seed: "x")
+        )
+        try assertTrue(!line.isEmpty, "greeting non-empty")
+        try assertTrue(line.count <= 40, "greeting short")
+        try assertTrue(DoubleClickAction.petHead.settingsHint.contains("单击"), "settings hint mentions single click")
+    }
+
+    static func testReminderQueueDeliveryAndCatchUp() throws {
+        let cal = Calendar(identifier: .gregorian)
+        let due = cal.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 10, minute: 0))!
+        let now = due.addingTimeInterval(20)
+        let a = TaskItem(title: "A", bucket: .today, dueAt: due)
+        let b = TaskItem(title: "B", bucket: .today, dueAt: due.addingTimeInterval(-30))
+        var settings = AppSettings()
+        settings.gentleCheckInsEnabled = false
+        settings.companionChatterFrequency = .quiet
+        let engine = ReminderEngine()
+
+        let first = engine.poll(
+            tasks: [a, b],
+            settings: settings,
+            persona: PersonaConfig.defaults[0],
+            env: NudgeEnvironment(secondsSinceLastInput: 8),
+            now: now,
+            calendar: cal
+        )
+        try assertEqual(first.toDeliver.count, 1, "one delivery per poll")
+        try assertTrue(engine.queuedCount >= 1, "remainder queued")
+        let key = first.toDeliver[0].deliveryKey
+        engine.markDelivered(deliveryKey: key, at: now)
+        try assertTrue(engine.isDelivered(key), "marked only after deliver")
+
+        let late = cal.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 11, minute: 5))!
+        settings.gentleCheckInsEnabled = true
+        settings.companionChatterFrequency = .occasional
+        let engine2 = ReminderEngine()
+        let suppressed = engine2.poll(
+            tasks: [],
+            settings: settings,
+            persona: PersonaConfig.defaults[0],
+            env: NudgeEnvironment(isFullscreenVideoOrPresentation: true, secondsSinceLastInput: 10),
+            now: late,
+            calendar: cal
+        )
+        try assertTrue(suppressed.toDeliver.isEmpty, "no bubble while fullscreen")
+        try assertTrue(engine2.queuedCount > 0, "catch-up stays queued")
+        let free = engine2.poll(
+            tasks: [],
+            settings: settings,
+            persona: PersonaConfig.defaults[0],
+            env: NudgeEnvironment(secondsSinceLastInput: 10),
+            now: late.addingTimeInterval(2),
+            calendar: cal
+        )
+        try assertEqual(free.toDeliver.count, 1, "speaks when free")
+        try assertEqual(AppSettings().companionChatterFrequency, .occasional, "default occasional")
+    }
+
+    static func testUncompleteTaskUndo() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("deskpals-undo-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try SQLiteStore(databaseURL: dir.appendingPathComponent("test.sqlite"))
+        let task = TaskItem(title: "误点完成", bucket: .today)
+        try store.upsertTask(task)
+        try store.markTaskCompleted(task, source: "card")
+        var fetched = try store.fetchAllTasks()
+        try assertEqual(fetched.first?.status, .done, "completed")
+        try store.uncompleteTask(task)
+        fetched = try store.fetchAllTasks()
+        try assertEqual(fetched.first?.status, .todo, "restored todo")
+        try assertTrue(fetched.first?.completedAt == nil, "cleared completedAt")
+        let logs = try store.fetchCompletionLogs()
+        try assertEqual(logs.count, 0, "completion logs removed")
     }
 }

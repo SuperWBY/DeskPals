@@ -276,7 +276,8 @@ public final class FeishuSyncService: @unchecked Sendable {
 
             let bucket: TaskBucket
             if let startDate {
-                bucket = calendar.isDateInToday(startDate) ? .today : .scheduled
+                // Relative to injected `now` so offline/self-tests with fixed clocks stay deterministic.
+                bucket = calendar.isDate(startDate, inSameDayAs: now) ? .today : .scheduled
             } else {
                 bucket = .today
             }
@@ -339,7 +340,7 @@ public final class FeishuSyncService: @unchecked Sendable {
 
             let bucket: TaskBucket
             if let dt = effectiveStart ?? dueDate {
-                bucket = calendar.isDateInToday(dt) ? .today : .scheduled
+                bucket = calendar.isDate(dt, inSameDayAs: now) ? .today : .scheduled
             } else {
                 bucket = .inbox
             }

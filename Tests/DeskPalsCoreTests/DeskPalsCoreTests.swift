@@ -135,9 +135,86 @@ final class DeskPalsCoreTests: XCTestCase {
         XCTAssertEqual(gate.evaluate(event: gentleEvent, env: NudgeEnvironment(secondsSinceLastInput: 0.8), now: now), .deferForPause)
         XCTAssertEqual(gate.evaluate(event: gentleEvent, env: NudgeEnvironment(secondsSinceLastInput: 4.0), now: now), .showBubble)
         XCTAssertEqual(gate.evaluate(event: gentleEvent, env: NudgeEnvironment(secondsSinceLastInput: 0.5, appJustSwitched: true), now: now), .showBubble)
-        XCTAssertEqual(gate.evaluate(event: gentleEvent, env: NudgeEnvironment(isFullscreenVideoOrPresentation: true), now: now), .silentBadgeOnly)
+        // Busy contexts defer soft reminders so they can be spoken when the user is free.
+        XCTAssertEqual(gate.evaluate(event: gentleEvent, env: NudgeEnvironment(isFullscreenVideoOrPresentation: true), now: now), .deferForPause)
+        XCTAssertEqual(gate.evaluate(event: gentleEvent, env: NudgeEnvironment(isInMeeting: true), now: now), .deferForPause)
+        XCTAssertEqual(gate.evaluate(event: gentleEvent, env: NudgeEnvironment(isDND: true), now: now), .deferForPause)
         XCTAssertEqual(gate.evaluate(event: gentleEvent, env: NudgeEnvironment(secondsSinceLastInput: 0.5), now: now.addingTimeInterval(601)), .silentMotionDowngrade)
         XCTAssertEqual(gate.evaluate(event: hardEvent, env: NudgeEnvironment(secondsSinceLastInput: 0.2), now: now), .showBubble)
+    }
+
+    func testReminderEngineQueuesUntilBubbleMarkedDelivered() {
+        let cal = Calendar(identifier: .gregorian)
+        let dueTime = cal.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 10, minute: 0))!
+        let now = dueTime.addingTimeInterval(30)
+        let t1 = TaskItem(title: "任务A", bucket: .today, dueAt: dueTime, isHardDeadline: false)
+        let t2 = TaskItem(title: "任务B", bucket: .today, dueAt: dueTime.addingTimeInterval(-60), isHardDeadline: false)
+        let engine = ReminderEngine()
+        var settings = AppSettings()
+        settings.companionChatterFrequency = .quiet
+        settings.gentleCheckInsEnabled = false
+
+        let first = engine.poll(
+            tasks: [t1, t2],
+            settings: settings,
+            persona: PersonaConfig.defaults[0],
+            env: NudgeEnvironment(secondsSinceLastInput: 10),
+            now: now,
+            calendar: cal
+        )
+        XCTAssertEqual(first.toDeliver.count, 1, "deliver one at a time")
+        XCTAssertGreaterThanOrEqual(engine.queuedCount, 1, "others remain queued")
+
+        // Without markDelivered, same key stays in-flight / queued and is not re-delivered as a second new item
+        let again = engine.poll(
+            tasks: [t1, t2],
+            settings: settings,
+            persona: PersonaConfig.defaults[0],
+            env: NudgeEnvironment(secondsSinceLastInput: 10),
+            now: now.addingTimeInterval(1),
+            calendar: cal
+        )
+        // First still in-flight → may deliver the second due instead
+        XCTAssertLessThanOrEqual(again.toDeliver.count, 1)
+
+        if let payload = first.toDeliver.first {
+            engine.markDelivered(deliveryKey: payload.deliveryKey, at: now)
+            XCTAssertTrue(engine.isDelivered(payload.deliveryKey))
+        }
+    }
+
+    func testReminderEngineMorningCatchUpWhenMissedWindow() {
+        let cal = Calendar(identifier: .gregorian)
+        // Morning brief default 9:30; at 11:00 same day should catch up when idle.
+        let lateMorning = cal.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 11, minute: 0))!
+        var settings = AppSettings()
+        settings.gentleCheckInsEnabled = true
+        settings.companionChatterFrequency = .occasional
+        let engine = ReminderEngine()
+        let busy = engine.poll(
+            tasks: [],
+            settings: settings,
+            persona: PersonaConfig.defaults[0],
+            env: NudgeEnvironment(isInMeeting: true, secondsSinceLastInput: 10),
+            now: lateMorning,
+            calendar: cal
+        )
+        XCTAssertTrue(busy.toDeliver.isEmpty, "suppressed while in meeting")
+        XCTAssertGreaterThan(engine.queuedCount, 0, "morning catch-up stays queued")
+
+        let free = engine.poll(
+            tasks: [],
+            settings: settings,
+            persona: PersonaConfig.defaults[0],
+            env: NudgeEnvironment(secondsSinceLastInput: 10),
+            now: lateMorning.addingTimeInterval(5),
+            calendar: cal
+        )
+        XCTAssertEqual(free.toDeliver.count, 1)
+        XCTAssertEqual(free.toDeliver.first?.event.type, .morning)
+        if let key = free.toDeliver.first?.deliveryKey {
+            engine.markDelivered(deliveryKey: key)
+        }
     }
 
     func testOpenCodeGoJSONDecoderHandlesFencedOutput() throws {
@@ -149,6 +226,65 @@ final class DeskPalsCoreTests: XCTestCase {
         let decoded = try OpenCodeGoClient.decodeJSON(AIReminderCopyResult.self, from: raw)
         XCTAssertEqual(decoded.message, "写完这段记得喝水哦")
         XCTAssertEqual(decoded.petMood, "remind_gentle")
+    }
+
+    func testClickDebouncerSingleDoesNotFireWhenDoubleFollows() {
+        var clock = Date(timeIntervalSince1970: 1_000)
+        let debouncer = ClickDebouncer(interval: 0.4, now: { clock })
+
+        XCTAssertEqual(debouncer.handleMouseUp(clickCount: 1), .waitForSingleConfirm)
+        XCTAssertTrue(debouncer.pendingSingleClick)
+        XCTAssertFalse(debouncer.confirmSingleClickIfDue(at: clock.addingTimeInterval(0.2)))
+
+        XCTAssertEqual(debouncer.handleMouseUp(clickCount: 2), .fireDoubleClick)
+        XCTAssertFalse(debouncer.pendingSingleClick)
+        XCTAssertFalse(debouncer.confirmSingleClickIfDue(at: clock.addingTimeInterval(0.5)))
+    }
+
+    func testClickDebouncerConfirmsSingleAfterInterval() {
+        var clock = Date(timeIntervalSince1970: 2_000)
+        let debouncer = ClickDebouncer(interval: 0.5, now: { clock })
+
+        XCTAssertEqual(debouncer.handleMouseUp(clickCount: 1), .waitForSingleConfirm)
+        clock = clock.addingTimeInterval(0.49)
+        XCTAssertFalse(debouncer.confirmSingleClickIfDue(at: clock))
+        clock = clock.addingTimeInterval(0.02)
+        XCTAssertTrue(debouncer.confirmSingleClickIfDue(at: clock))
+        // Confirmed only once
+        XCTAssertFalse(debouncer.confirmSingleClickIfDue(at: clock.addingTimeInterval(1)))
+    }
+
+    func testPetSpeechLibraryAvoidsRecentRepeats() {
+        let ctx = PetSpeechLibrary.SpeechContext(openTodayCount: 2, nextTaskTitle: "写周报", seed: "a")
+        let first = PetSpeechLibrary.line(for: .popoverGreeting, persona: .gentle, context: ctx, recentLines: [])
+        XCTAssertFalse(first.isEmpty)
+        XCTAssertLessThanOrEqual(first.count, 40)
+
+        let poked = PetSpeechLibrary.line(
+            for: .pokeInteract,
+            persona: .gentle,
+            context: PetSpeechLibrary.SpeechContext(seed: "b"),
+            recentLines: ["蹭蹭～我在这儿陪你。", "嘿嘿，被你发现啦。", "嗯嗯，我听着呢～"]
+        )
+        XCTAssertEqual(poked, "摸摸头，今天也慢慢来。")
+
+        XCTAssertEqual(DoubleClickAction.petHead.settingsHint.contains("单击"), true)
+        XCTAssertEqual(DoubleClickAction.petHead.settingsHint.contains("双击"), true)
+    }
+
+    func testUncompleteTaskClearsDoneStateAndLogs() throws {
+        let dbURL = tempDBURL()
+        defer { try? FileManager.default.removeItem(at: dbURL.deletingLastPathComponent()) }
+        let store = try SQLiteStore(databaseURL: dbURL)
+        let task = TaskItem(title: "误点", bucket: .today)
+        try store.upsertTask(task)
+        try store.markTaskCompleted(task, source: "bubble")
+        XCTAssertEqual(try store.fetchAllTasks().first?.status, .done)
+        try store.uncompleteTask(task)
+        let restored = try store.fetchAllTasks().first
+        XCTAssertEqual(restored?.status, .todo)
+        XCTAssertNil(restored?.completedAt)
+        XCTAssertEqual(try store.fetchCompletionLogs().count, 0)
     }
 }
 #endif

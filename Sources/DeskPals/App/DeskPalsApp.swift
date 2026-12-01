@@ -39,6 +39,15 @@ struct DeskPalsApp: App {
                 appDelegate.coordinator?.openMainWindow(tab: .settings)
             }
             Divider()
+            Button(appDelegate.coordinator?.isPetHidden == true ? "显示噜噜" : "暂时隐藏噜噜") {
+                appDelegate.coordinator?.togglePetHidden()
+            }
+            if appDelegate.coordinator?.settings.isPinned == true {
+                Button("继续跟着我走") {
+                    appDelegate.coordinator?.togglePinnedMode()
+                }
+            }
+            Divider()
             Button("退出 DeskPals") {
                 NSApp.terminate(nil)
             }

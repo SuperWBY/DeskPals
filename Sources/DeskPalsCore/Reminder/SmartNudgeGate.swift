@@ -20,6 +20,10 @@ public struct NudgeEnvironment: Equatable, Sendable {
         self.secondsSinceLastInput = secondsSinceLastInput
         self.appJustSwitched = appJustSwitched
     }
+
+    public var isUserBusy: Bool {
+        isDND || isFullscreenVideoOrPresentation || isInMeeting
+    }
 }
 
 public enum NudgeGateDecision: Equatable, Sendable {
@@ -27,9 +31,9 @@ public enum NudgeGateDecision: Equatable, Sendable {
     case showBubble
     /// Delay presentation and wait for a typing pause or window switch.
     case deferForPause
-    /// Stay silent and only update the subtle head badge icon.
+    /// Stay silent and only update the subtle head badge icon (hard deadline + DND).
     case silentBadgeOnly
-    /// Max delay exceeded: downgrade to subtle silent wiggle / badge without text popup.
+    /// Soft events past max delay while still busy: keep badge, stay queued.
     case silentMotionDowngrade
 }
 
@@ -49,19 +53,24 @@ public struct SmartNudgeGate: Sendable {
             if env.isDND {
                 return .silentBadgeOnly
             }
+            if env.isFullscreenVideoOrPresentation || env.isInMeeting {
+                return .deferForPause
+            }
             return .showBubble
         }
 
+        // Soft companions: never drop while busy — queue and speak when free.
         if env.isDND || env.isFullscreenVideoOrPresentation || env.isInMeeting {
-            return .silentBadgeOnly
+            return .deferForPause
         }
 
-        let elapsedDelay = now.timeIntervalSince(event.scheduledAt)
         if env.appJustSwitched || env.secondsSinceLastInput >= typingPauseThresholdSeconds {
             return .showBubble
         }
 
+        let elapsedDelay = now.timeIntervalSince(event.scheduledAt)
         if elapsedDelay >= maxDelaySeconds {
+            // Still typing: hint via motion, but caller should keep event queued.
             return .silentMotionDowngrade
         }
 

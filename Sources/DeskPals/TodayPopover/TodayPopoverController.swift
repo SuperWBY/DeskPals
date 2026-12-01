@@ -2,8 +2,10 @@ import AppKit
 import DeskPalsCore
 import SwiftUI
 
+/// Non-activating today card — mouse interactive without stealing keyboard focus
+/// from the user's frontmost app (unless a text field later needs input).
 final class PopoverPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
+    override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 }
 
@@ -43,7 +45,7 @@ final class TodayPopoverController {
 
         if panel == nil {
             let p = PopoverPanel(
-                contentRect: NSRect(x: 0, y: 0, width: 350, height: 440),
+                contentRect: NSRect(x: 0, y: 0, width: 360, height: 460),
                 styleMask: [.borderless, .nonactivatingPanel],
                 backing: .buffered,
                 defer: false
@@ -80,8 +82,8 @@ final class TodayPopoverController {
         let hosting = NSHostingView(rootView: rootView)
         panel?.contentView = hosting
 
-        let w: CGFloat = 350
-        let h: CGFloat = 440
+        let w: CGFloat = 360
+        let h: CGFloat = 460
         let screen = NSScreen.screens.first(where: { $0.frame.intersects(petFrame) }) ?? NSScreen.main ?? NSScreen.screens.first!
         let vis = screen.visibleFrame
 
@@ -94,7 +96,8 @@ final class TodayPopoverController {
 
         panel?.setFrame(NSRect(x: x, y: y, width: w, height: h), display: true)
         panel?.alphaValue = 0.0
-        panel?.makeKeyAndOrderFront(nil)
+        // orderFront only — do not makeKey / activate, so typing stays in the user's app.
+        panel?.orderFront(nil)
 
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.16

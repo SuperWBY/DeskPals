@@ -27,6 +27,8 @@ final class AppCoordinator: ObservableObject {
     @Published var isSyncingFeishu: Bool = false
     @Published var feishuStatusText: String = "未同步"
     @Published var feishuLastSyncedAt: Date?
+    @Published var isPetHidden: Bool = false
+    @Published var lastUndoCompleteAvailable: Bool = false
 
     let store: SQLiteStore
     private let packLoader = PetPackLoader()
@@ -58,6 +60,17 @@ final class AppCoordinator: ObservableObject {
     private var contextDebounceWorkItem: DispatchWorkItem?
     private var isFullscreenWindowActive = false
     private var appJustSwitchedFlag = false
+    private var recentSpeechLines: [String] = []
+    private var lastCompletedTaskSnapshot: TaskItem?
+    private var lastEnrichmentUndo: (taskId: UUID, before: TaskItem)?
+    private var previousActiveAppForCapture: NSRunningApplication?
+    private var undoActionKind: UndoBubbleKind = .none
+
+    private enum UndoBubbleKind {
+        case none
+        case complete
+        case enrichment
+    }
 
     var currentPet: LoadedPetPack? {
         petPacks.first(where: { $0.id == settings.selectedPetId }) ?? petPacks.first
@@ -180,20 +193,15 @@ final class AppCoordinator: ObservableObject {
     private func configureCallbacks() {
         let canvas = petPanel.canvasView
 
+        // Single-click: interact with 噜噜 (debounced in PetCanvasView).
+        // Double-click: open/toggle today's card.
         canvas.onSingleClick = { [weak self] in
-            guard let self else { return }
-            self.todayPopover.toggle(nearPetFrame: self.petPanel.panel.frame)
+            self?.interactWithPet()
         }
 
         canvas.onDoubleClick = { [weak self] in
             guard let self else { return }
-            if self.settings.doubleClickAction == .quickCapture {
-                self.toggleQuickCapture()
-            } else {
-                self.stateMachine.triggerOneShot(.happy, badge: "❤️", duration: 2.2)
-                self.refreshPetSprite()
-                self.showQuickPetBubble("蹭蹭你～今天一起稳稳推进！")
-            }
+            self.todayPopover.toggle(nearPetFrame: self.petPanel.panel.frame)
         }
 
         canvas.onHoverStart = { [weak self] in
@@ -274,6 +282,8 @@ final class AppCoordinator: ObservableObject {
             }
             self.stateMachine.setContext(appCategory: self.currentAppCategory, anchor: snapped.mode)
             self.refreshPetSprite()
+            // 钉住后噜噜说一声，菜单可恢复跟随
+            self.speakMoment(.pinned, autoDismiss: 4.0)
         }
 
         locomotion.onMoveStep = { [weak self] pt in
@@ -305,6 +315,17 @@ final class AppCoordinator: ObservableObject {
         }
         bubblePanel.onResumeDraft = { [weak self] in
             self?.quickCapture.show()
+        }
+        bubblePanel.onUndo = { [weak self] in
+            guard let self else { return }
+            switch self.undoActionKind {
+            case .complete:
+                self.undoLastCompletedTask()
+            case .enrichment:
+                self.undoLastEnrichment()
+            case .none:
+                break
+            }
         }
         bubblePanel.onDismiss = { [weak self] in
             self?.stateMachine.setUrgentReminding(false)
@@ -409,6 +430,10 @@ final class AppCoordinator: ObservableObject {
                 await self?.syncFeishuNow(silent: true)
             }
         }
+
+        // Check reminders immediately on launch — do not wait for the first 15s tick.
+        evaluateRemindersAndOverload()
+        requestNotificationAuthorizationIfNeeded()
     }
 
     // MARK: - Task Actions & AI Flows
@@ -434,12 +459,29 @@ final class AppCoordinator: ObservableObject {
 
     func openQuickCapture() {
         todayPopover.hide()
+        previousActiveAppForCapture = NSWorkspace.shared.frontmostApplication
         quickCapture.show()
     }
 
     func toggleQuickCapture() {
         todayPopover.hide()
-        quickCapture.toggle()
+        if quickCapture.isVisible {
+            quickCapture.hide()
+        } else {
+            previousActiveAppForCapture = NSWorkspace.shared.frontmostApplication
+            quickCapture.show()
+        }
+    }
+
+    func restoreFocusAfterQuickCapture() {
+        let previous = previousActiveAppForCapture
+        previousActiveAppForCapture = nil
+        // Yield a beat so the panel can resign key, then return focus to the prior app.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            if let previous, previous.bundleIdentifier != Bundle.main.bundleIdentifier {
+                previous.activate()
+            }
+        }
     }
 
     func planTasksWithAI(conversation: [AIChatMessage], sessionId: String) async -> AITaskPlanResult {
@@ -522,10 +564,12 @@ final class AppCoordinator: ObservableObject {
         refreshPetSprite()
         showQuickPetBubble(localParsed.petAck)
 
-        // Async OpenCode Go enrichment when API Key is configured
+        // AI structuring runs in background; can be undone. Never blocks Enter.
         if let key = KeychainHelper.loadAPIKey(), !key.isEmpty, createdIds.count == 1, let targetId = createdIds.first {
             let persona = currentPersona
             let currentSettings = settings
+            // Snapshot after local persist so undo restores the instant local version.
+            let beforeSnapshot = tasks.first(where: { $0.id == targetId })
             Task {
                 let aiParsed = await aiClient.parseTaskWithAI(
                     input: rawText,
@@ -537,6 +581,9 @@ final class AppCoordinator: ObservableObject {
                     guard let firstDraft = aiParsed.drafts.first,
                           var existing = self.tasks.first(where: { $0.id == targetId }),
                           existing.status == .todo else { return }
+                    let before = beforeSnapshot ?? existing
+                    let titleChanged = firstDraft.title != existing.title
+                    let timeChanged = firstDraft.dueAt != existing.dueAt || firstDraft.scheduledStart != existing.scheduledStart
                     existing.title = firstDraft.title
                     if let note = firstDraft.note, !note.isEmpty {
                         existing.notes = note
@@ -552,12 +599,26 @@ final class AppCoordinator: ObservableObject {
                     }
                     try? self.store.upsertTask(existing)
                     self.reloadTasksAndLogs()
+                    if titleChanged || timeChanged {
+                        self.lastEnrichmentUndo = (targetId, before)
+                        self.undoActionKind = .enrichment
+                        self.bubblePanel.showBubble(
+                            message: "我帮你轻轻理了一下，不合适可以撤销～",
+                            task: existing,
+                            mode: .undoEnrichment,
+                            nearPetFrame: self.petPanel.panel.frame,
+                            theme: self.settings.themeMode,
+                            autoDismissSeconds: 10.0
+                        )
+                    }
                 }
             }
         }
     }
 
     func completeTask(_ task: TaskItem, source: String) {
+        lastCompletedTaskSnapshot = task
+        lastUndoCompleteAvailable = true
         try? store.markTaskCompleted(task, source: source)
         reloadTasksAndLogs()
         stateMachine.setUrgentReminding(false)
@@ -573,12 +634,98 @@ final class AppCoordinator: ObservableObject {
             }
         }
 
+        // Encouragement + 「我点错了」 undo affordance
         let remainingToday = tasks.filter { ($0.status == .todo || $0.status == .inProgress) && $0.bucket == .today }.count
-        if remainingToday == 0 {
-            showQuickPetBubble("太棒了！今日安排全部清零，好好歇会儿～")
-        } else {
-            showQuickPetBubble("搞定「\(task.title)」！还剩 \(remainingToday) 件～")
+        var ctx = currentSpeechContext()
+        ctx.completedTitle = task.title
+        ctx.openTodayCount = remainingToday
+        let fallback = PetSpeechLibrary.line(
+            for: .taskComplete,
+            persona: currentPersona.presetType,
+            context: ctx,
+            recentLines: recentSpeechLines
+        )
+        rememberSpeechLine(fallback)
+        undoActionKind = .complete
+        bubblePanel.showBubble(
+            message: fallback,
+            task: task,
+            mode: .undoComplete,
+            nearPetFrame: petPanel.panel.frame,
+            theme: settings.themeMode,
+            autoDismissSeconds: 9.0
+        )
+
+        if hasConfiguredAPIKey {
+            let persona = currentPersona
+            let settingsSnap = settings
+            let key = KeychainHelper.loadAPIKey()
+            let recent = recentSpeechLines
+            Task {
+                let line = await self.aiClient.generateCompanionLine(
+                    moment: .taskComplete,
+                    persona: persona,
+                    settings: settingsSnap,
+                    apiKey: key,
+                    openTodayCount: remainingToday,
+                    doneTodayCount: ctx.doneTodayCount,
+                    nextTaskTitle: ctx.nextTaskTitle,
+                    completedTitle: task.title,
+                    recentLines: recent
+                )
+                await MainActor.run {
+                    if line != fallback {
+                        self.rememberSpeechLine(line)
+                        self.undoActionKind = .complete
+                        self.bubblePanel.showBubble(
+                            message: line,
+                            task: task,
+                            mode: .undoComplete,
+                            nearPetFrame: self.petPanel.panel.frame,
+                            theme: self.settings.themeMode,
+                            autoDismissSeconds: 9.0
+                        )
+                    }
+                }
+            }
         }
+    }
+
+    func undoLastCompletedTask() {
+        guard let snapshot = lastCompletedTaskSnapshot else { return }
+        try? store.uncompleteTask(snapshot)
+        lastCompletedTaskSnapshot = nil
+        lastUndoCompleteAvailable = false
+        undoActionKind = .none
+        reloadTasksAndLogs()
+        showQuickPetBubble("没关系，我帮你改回来啦。")
+    }
+
+    func undoLastEnrichment() {
+        guard let undo = lastEnrichmentUndo else { return }
+        try? store.upsertTask(undo.before)
+        lastEnrichmentUndo = nil
+        undoActionKind = .none
+        reloadTasksAndLogs()
+        showQuickPetBubble("好，还是按你原来记的来～")
+    }
+
+    func setPetHidden(_ hidden: Bool) {
+        isPetHidden = hidden
+        if hidden {
+            todayPopover.hide()
+            bubblePanel.hide()
+            locomotion.cancel()
+            petPanel.hide()
+        } else {
+            petPanel.show()
+            refreshPetVisualsAndPosition(animated: false)
+            showQuickPetBubble("我回来啦～")
+        }
+    }
+
+    func togglePetHidden() {
+        setPetHidden(!isPetHidden)
     }
 
     func openFeishuLink(for task: TaskItem) {
@@ -852,6 +999,9 @@ final class AppCoordinator: ObservableObject {
         let todayOpenCount = tasks.filter { ($0.status == .todo || $0.status == .inProgress) && $0.bucket == .today }.count
         stateMachine.setOverloaded(todayOpenCount >= 8)
 
+        // Temporarily hidden pet: keep state ticking but don't surface bubbles.
+        guard !isPetHidden else { return }
+
         let env = NudgeEnvironment(
             isDND: isDND,
             isFullscreenVideoOrPresentation: isFullscreenWindowActive,
@@ -870,24 +1020,9 @@ final class AppCoordinator: ObservableObject {
             now: now
         )
 
+        // Multiple due reminders stay in engine queue; we deliver one per poll after bubble shows.
         if let first = result.toDeliver.first {
-            if first.isUrgent {
-                stateMachine.setUrgentReminding(true)
-            } else {
-                stateMachine.setGentleReminding(true)
-            }
-            refreshPetSprite()
-            bubblePanel.showBubble(
-                message: first.event.message,
-                task: first.task,
-                mode: first.task != nil ? .taskReminder : .casual,
-                nearPetFrame: petPanel.panel.frame,
-                theme: settings.themeMode,
-                autoDismissSeconds: first.isUrgent ? 14.0 : 9.0
-            )
-            if first.isUrgent {
-                sendSystemNotificationFallback(title: currentPet?.manifest.name ?? "DeskPals", body: first.event.message)
-            }
+            deliverReminderPayload(first)
         } else if captureSession.hasUnfinishedContent,
                   captureSession.remindedUnfinishedAt == nil,
                   !quickCapture.isVisible,
@@ -912,13 +1047,93 @@ final class AppCoordinator: ObservableObject {
         }
     }
 
+    private func deliverReminderPayload(_ payload: PendingBubblePayload) {
+        if payload.isUrgent {
+            stateMachine.setUrgentReminding(true)
+        } else {
+            stateMachine.setGentleReminding(true)
+        }
+        refreshPetSprite()
+
+        let fallbackMessage = payload.event.message
+        // Mark delivered only after the bubble is shown (not when merely queued/suppressed).
+        bubblePanel.showBubble(
+            message: fallbackMessage,
+            task: payload.task,
+            mode: payload.task != nil ? .taskReminder : .casual,
+            nearPetFrame: petPanel.panel.frame,
+            theme: settings.themeMode,
+            autoDismissSeconds: payload.isUrgent ? 14.0 : 9.0
+        )
+        reminderEngine.markDelivered(deliveryKey: payload.deliveryKey)
+        rememberSpeechLine(fallbackMessage)
+
+        if payload.isUrgent {
+            sendSystemNotificationFallback(title: currentPet?.manifest.name ?? "噜噜", body: fallbackMessage)
+        }
+
+        // Optionally polish the line with AI without blocking; refresh bubble if better.
+        guard hasConfiguredAPIKey, let task = payload.task else { return }
+        let persona = currentPersona
+        let settingsSnap = settings
+        let key = KeychainHelper.loadAPIKey()
+        let minutesLeft: Int? = {
+            guard let target = task.effectiveTargetDate else { return nil }
+            return max(0, Int(ceil(target.timeIntervalSinceNow / 60)))
+        }()
+        Task {
+            let polished = await self.aiClient.generateReminderCopy(
+                for: task,
+                minutesLeft: minutesLeft,
+                appContext: self.currentAppCategory,
+                persona: persona,
+                settings: settingsSnap,
+                apiKey: key
+            )
+            await MainActor.run {
+                if polished != fallbackMessage, !polished.isEmpty {
+                    self.rememberSpeechLine(polished)
+                    self.bubblePanel.showBubble(
+                        message: polished,
+                        task: task,
+                        mode: .taskReminder,
+                        nearPetFrame: self.petPanel.panel.frame,
+                        theme: self.settings.themeMode,
+                        autoDismissSeconds: payload.isUrgent ? 14.0 : 9.0
+                    )
+                }
+            }
+        }
+    }
+
+    private var didRequestNotificationAuth = false
+
+    private func requestNotificationAuthorizationIfNeeded() {
+        guard !didRequestNotificationAuth else { return }
+        didRequestNotificationAuth = true
+        // Ask at a calm launch moment; if denied we stay bubble-only.
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            switch settings.authorizationStatus {
+            case .notDetermined:
+                UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+            default:
+                break
+            }
+        }
+    }
+
     private func sendSystemNotificationFallback(title: String, body: String) {
-        let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = body
-        content.sound = .default
-        let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(req)
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else {
+                return // Denied → bubbles only
+            }
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            content.sound = .default
+            let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+            UNUserNotificationCenter.current().add(req)
+        }
     }
 
     // MARK: - Slash Commands, Pet Library & Settings
@@ -1061,9 +1276,9 @@ final class AppCoordinator: ObservableObject {
         let nextPinned = !settings.isPinned
         updateSettings { $0.isPinned = nextPinned }
         if nextPinned {
-            showQuickPetBubble("已钉在当前位置，我乖乖待在这里不乱跑～")
+            speakMoment(.pinned, autoDismiss: 4.0)
         } else {
-            showQuickPetBubble("切换为智能伴随！我会跟着你的活跃窗口走啦。")
+            showQuickPetBubble("好，我继续跟着你走啦。")
             refreshPetVisualsAndPosition(animated: true)
         }
     }
@@ -1165,31 +1380,143 @@ final class AppCoordinator: ObservableObject {
         )
     }
 
-    private func showQuickPetBubble(_ text: String) {
+    func interactWithPet() {
+        stateMachine.triggerOneShot(.happy, badge: "❤️", duration: 2.2)
+        refreshPetSprite()
+        petPanel.canvasView.triggerSpringBounce(intensity: 0.12)
+        speakMoment(.pokeInteract, autoDismiss: 4.5)
+    }
+
+    /// Warm first-person greeting for the today card header (AI with offline fallback).
+    func refreshPopoverGreeting(completion: @escaping (String) -> Void) {
+        let ctx = currentSpeechContext()
+        let fallback = PetSpeechLibrary.line(
+            for: .popoverGreeting,
+            persona: currentPersona.presetType,
+            context: ctx,
+            recentLines: recentSpeechLines
+        )
+        completion(fallback)
+        rememberSpeechLine(fallback)
+
+        guard hasConfiguredAPIKey else { return }
+        let persona = currentPersona
+        let settingsSnap = settings
+        let key = KeychainHelper.loadAPIKey()
+        let openCount = ctx.openTodayCount
+        let doneCount = ctx.doneTodayCount
+        let nextTitle = ctx.nextTaskTitle
+        let recent = recentSpeechLines
+        Task {
+            let line = await self.aiClient.generateCompanionLine(
+                moment: .popoverGreeting,
+                persona: persona,
+                settings: settingsSnap,
+                apiKey: key,
+                openTodayCount: openCount,
+                doneTodayCount: doneCount,
+                nextTaskTitle: nextTitle,
+                recentLines: recent
+            )
+            await MainActor.run {
+                if line != fallback {
+                    self.rememberSpeechLine(line)
+                    completion(line)
+                }
+            }
+        }
+    }
+
+    private func rememberSpeechLine(_ line: String) {
+        recentSpeechLines.append(line)
+        if recentSpeechLines.count > 24 {
+            recentSpeechLines.removeFirst(recentSpeechLines.count - 24)
+        }
+    }
+
+    private func currentSpeechContext() -> PetSpeechLibrary.SpeechContext {
+        let openToday = tasks.filter { ($0.status == .todo || $0.status == .inProgress) && $0.bucket == .today }
+        let doneToday = tasks.filter {
+            $0.status == .done && ($0.completedAt.map { Calendar.current.isDateInToday($0) } ?? false)
+        }
+        let next = openToday.sorted {
+            ($0.effectiveTargetDate ?? .distantFuture) < ($1.effectiveTargetDate ?? .distantFuture)
+        }.first
+        return PetSpeechLibrary.SpeechContext(
+            openTodayCount: openToday.count,
+            doneTodayCount: doneToday.count,
+            nextTaskTitle: next?.title,
+            hour: Calendar.current.component(.hour, from: Date())
+        )
+    }
+
+    private func speakMoment(_ moment: PetSpeechLibrary.Moment, autoDismiss: TimeInterval = 5.5) {
+        let ctx = currentSpeechContext()
+        let fallback = PetSpeechLibrary.line(
+            for: moment,
+            persona: currentPersona.presetType,
+            context: ctx,
+            recentLines: recentSpeechLines
+        )
+        showQuickPetBubble(fallback, autoDismiss: autoDismiss)
+        rememberSpeechLine(fallback)
+
+        guard hasConfiguredAPIKey else { return }
+        let persona = currentPersona
+        let settingsSnap = settings
+        let key = KeychainHelper.loadAPIKey()
+        let recent = recentSpeechLines
+        Task {
+            let line = await self.aiClient.generateCompanionLine(
+                moment: moment,
+                persona: persona,
+                settings: settingsSnap,
+                apiKey: key,
+                openTodayCount: ctx.openTodayCount,
+                doneTodayCount: ctx.doneTodayCount,
+                nextTaskTitle: ctx.nextTaskTitle,
+                completedTitle: ctx.completedTitle,
+                recentLines: recent
+            )
+            await MainActor.run {
+                if line != fallback {
+                    self.rememberSpeechLine(line)
+                    self.showQuickPetBubble(line, autoDismiss: autoDismiss)
+                }
+            }
+        }
+    }
+
+    private func showQuickPetBubble(_ text: String, autoDismiss: TimeInterval = 5.5) {
         bubblePanel.showBubble(
             message: text,
             task: nil,
             nearPetFrame: petPanel.panel.frame,
             theme: settings.themeMode,
-            autoDismissSeconds: 5.5
+            autoDismissSeconds: autoDismiss
         )
     }
 
     private func buildContextMenu() -> NSMenu {
         let menu = NSMenu()
         menu.addItem(withTitle: "快速记一条 (\(hotkeyDisplayLabel))", action: #selector(menuQuickCapture), keyEquivalent: "").target = self
-        menu.addItem(withTitle: "查看今日任务", action: #selector(menuTodayCard), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "今日卡片（双击宠物）", action: #selector(menuTodayCard), keyEquivalent: "").target = self
         menu.addItem(withTitle: "打开完整工作台 & 宠物库", action: #selector(menuMainWindow), keyEquivalent: "").target = self
         menu.addItem(.separator())
 
-        let pinTitle = settings.isPinned ? "切换为智能伴随" : "钉住当前位置"
-        menu.addItem(withTitle: pinTitle, action: #selector(menuTogglePin), keyEquivalent: "").target = self
+        if settings.isPinned {
+            menu.addItem(withTitle: "继续跟着我走", action: #selector(menuResumeFollow), keyEquivalent: "").target = self
+        } else {
+            menu.addItem(withTitle: "钉住当前位置", action: #selector(menuTogglePin), keyEquivalent: "").target = self
+        }
 
         let roamTitle = settings.autonomousRoamingEnabled ? "暂停自由跑跳漫步" : "开启自由跑跳漫步"
         menu.addItem(withTitle: roamTitle, action: #selector(menuToggleRoam), keyEquivalent: "").target = self
 
         let isDND = settings.dndUntil.map { $0 > Date() } ?? false
         menu.addItem(withTitle: isDND ? "关闭勿扰模式" : "开启 1 小时勿扰", action: #selector(menuToggleDND), keyEquivalent: "").target = self
+
+        menu.addItem(withTitle: isPetHidden ? "显示噜噜" : "暂时隐藏噜噜", action: #selector(menuToggleHidePet), keyEquivalent: "").target = self
 
         let sizeMenu = NSMenu()
         sizeMenu.addItem(withTitle: "小 (S)", action: #selector(menuSizeSmall), keyEquivalent: "").target = self
@@ -1208,6 +1535,10 @@ final class AppCoordinator: ObservableObject {
     @objc private func menuTodayCard() { todayPopover.toggle(nearPetFrame: petPanel.panel.frame) }
     @objc private func menuMainWindow() { openMainWindow(tab: .petLibrary) }
     @objc private func menuTogglePin() { togglePinnedMode() }
+    @objc private func menuResumeFollow() {
+        if settings.isPinned { togglePinnedMode() }
+    }
+    @objc private func menuToggleHidePet() { togglePetHidden() }
     @objc private func menuToggleRoam() {
         updateSettings { $0.autonomousRoamingEnabled.toggle() }
         if !settings.autonomousRoamingEnabled { locomotion.cancel() }
